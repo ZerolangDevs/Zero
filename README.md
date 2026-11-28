@@ -60,7 +60,8 @@ the OS whenever you need it.
 - **Three built-in low-level hooks**:
   - `call_rust("...")` — inline raw Rust in a low-level scope
   - `call_sys("command")` — run a system command (shell/file aware)
-  - `import header` — include `.zh` (compiled) / `.rs` (raw) headers
+  - `import header` — include `.zh` (compiled) / `.rs` (raw) headers;
+    third-party libraries resolve from the `third_party/` directory
 - **Operators & expressions** — arithmetic (Int and Float), comparison,
   logical `and`/`or` (short-circuiting), unary `-`/`!`, parentheses, boolean
   literals, and the `NULL` value.
@@ -260,6 +261,15 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
   `scope` is `line.column` pairs: the integer part is the 1-based line,
   the fractional part the column (1-based character offset on that line).
   Exit code 0 when clean, 1 otherwise.
+- `parrot <command>` — the standalone package manager for third-party
+  libraries. `parrot install <source> [name]` installs into `third_party/`
+  (found by walking up from the current directory, or `ZERO_THIRD_PARTY`);
+  `source` may be a git URL/repo (cloned) or a local file/directory
+  (copied). Also `parrot uninstall <name>`, `parrot list`, and
+  `parrot update [name]` (git pull). Compiling `import <lib>` then resolves
+  the library from `third_party/`. parrot is a cockatiel serving the
+  cat: all of its messages chirp (`✓ 啾～ 玄凤鹦鹉为主人的猫装好了 <name>
+  (´｡• ᵕ •｡`)`).
 - `zero <input.zero> fmt [-o out.zero]` — format the source into canonical
   form (4-space indent, `{ ... }` function bodies, Python-style control
   blocks, precedence-safe parentheses, `+=`/`-=`/`*=` restored). Writes to
@@ -284,6 +294,7 @@ crates/              workspace of library crates
   zeroc-import/      header loading (stdlib, loader)
   zeroc-codegen/     Rust codegen (emit, runtime)
   zeroc-fmt/         pretty-printer / source formatter
+  parrot/            standalone package manager (install/list/update)
 std/
   stream.rs          low-level stream abstraction (shell / file)
   stream_io.rs       IO stream wrapper

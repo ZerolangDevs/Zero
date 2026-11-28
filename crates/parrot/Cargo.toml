@@ -1,0 +1,9 @@
+[package]
+name = "parrot"
+version = "0.1.0"
+edition = "2021"
+description = "parrot: a cockatiel serving the cat - Zero package manager (install/list/update/remove)"
+
+[[bin]]
+name = "parrot"
+path = "src/main.rs"

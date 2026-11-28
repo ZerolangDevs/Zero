@@ -49,7 +49,7 @@ Zero 是一门小型、动态、**默认无类型**的语言，它编译成 Rust
 - **三个内置底层钩子**：
   - `call_rust("...")` —— 在低层作用域内联一段原生 Rust 代码
   - `call_sys("命令")` —— 调用系统命令（shell / 文件流感知）
-  - `import 头文件` —— 导入 `.zh`（递归编译）或 `.rs`（原样内联）头文件
+  - `import 头文件` —— 导入 `.zh`（递归编译）或 `.rs`（原样内联）头文件；第三方库从 `third_party/` 目录解析
 - **运算符与表达式** —— 算术（支持 `int` 与 `float`）、比较、逻辑 `and` / `or`（短路求值）、一元 `-` / `!`、括号、布尔字面量，以及 `NULL` 值。
 - **类型与转换** —— 参数和返回值可以标注类型（`int` / `float` / `string` / `bool`），也可以保持动态；`type_to<int>(x)` 可显式转换任意值（同样支持 `type_to<float>`、`type_to<string>`、`type_to<bool>`）。
 - **`func` 关键字** —— `func add(a<int>, b<int>) -> int: a + b`。
@@ -171,6 +171,7 @@ cargo run -- examples\hello.zero -o3   # 完全优化（LTO）
 - `zero <input.zero> -rust [-o out.rs]` —— 只生成 Rust 源码（无 `-o` 时输出到标准输出）。
 - `zero <input.zero> -wasm [-o out.wasm]` —— 生成 Rust、编译为 WebAssembly，并输出 `<out>.js` 运行时胶水（可能需要 `rustup target add wasm32-unknown-unknown`）。胶水把 `print` 桥接到宿主控制台、把 `net.*` HTTP 桥接到 fetch/XHR，因此 wasm 也支持 `network` 程序。运行方式：`node out.js` 或在浏览器中加载 `out.wasm`。
 - `zero <input.zero> -errors` —— 静态错误扫描（不构建）：解析并检查整个程序，收集所有语法与语义错误，输出 TOML 风格错误列表（`errors = ["e1", "e2"]`，随后是 `[error.e1]` 段，含 `e1.error` 与 `e1.scope = [1.1, 1.5]`）。`scope` 为 `行.列` 对：整数部分为 1 起始的行号，小数部分为该行内的 1 起始列号（第几个字符）。无错误退出码 0，有错误退出码 1。
+- `parrot <command>` —— 独立的第三方库包管理器。`parrot install <source> [name]` 安装到 `third_party/`（从当前目录向上查找，或 `ZERO_THIRD_PARTY` 环境变量指定）；`source` 可以是 git URL / 仓库（克隆）或本地文件 / 目录（拷贝）。另有 `parrot uninstall <name>`、`parrot list`、`parrot update [name]`（git pull）。编译时 `import <lib>` 会从 `third_party/` 解析库。parrot 是一只为主人的猫效劳的玄凤鹦鹉，所有提示都用啾啾声（`✓ 啾～ 玄凤鹦鹉为主人的猫装好了 <name> (´｡• ᵕ •｡`)`）。
 - `zero <input.zero> fmt [-o out.zero]` —— 把源码格式化为规范形式（4 空格缩进、函数体 `{ ... }`、Python 风格控制流块、按优先级补括号、`+=`/`-=`/`*=` 还原）。输出到标准输出，或用 `-o <output>` 写文件。格式化器不保留 `//` 注释。
 - 如果默认链接器缺失（例如没有 MSVC `link.exe`），会自动改用 Rust 工具链自带的 `rust-lld` 链接器重试。
 - Windows 说明：本仓库的 `.cargo/config.toml` 使用 Rust 自带的 `rust-lld` 链接器，因此即使没有 MSVC `link.exe` 也能构建。
@@ -189,6 +190,7 @@ crates/              workspace 库 crate
   zeroc-import/      头文件加载（标准库、加载器）
   zeroc-codegen/     Rust 代码生成（输出辅助、运行时）
   zeroc-fmt/         源码格式化（pretty-printer）
+  parrot/            独立包管理器（install / list / update，猫风格提示）
 std/
   stream.rs          底层流抽象（shell / 文件）
   stream_io.rs       IO 流封装

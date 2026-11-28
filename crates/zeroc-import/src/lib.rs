@@ -49,6 +49,8 @@ pub struct Loader {
     pub zero_headers: Vec<(String, Program)>,
     /// Every callable function in main + headers (+ io).
     pub functions: HashMap<String, FnInfo>,
+    /// Third-party library directory (`third_party/`, or `ZERO_THIRD_PARTY`).
+    third_party: Option<PathBuf>,
     imported_files: HashSet<PathBuf>,
     builtin_set: HashSet<String>,
     std_set: HashSet<String>,
@@ -66,10 +68,65 @@ impl Loader {
             rust_headers: Vec::new(),
             zero_headers: Vec::new(),
             functions: HashMap::new(),
+            third_party: find_third_party(root_dir),
             imported_files: HashSet::new(),
             builtin_set: HashSet::new(),
             std_set: HashSet::new(),
         }
+    }
+
+    /// Third-party candidates for `name`: a directory library
+    /// `third_party/<name>/<name>.{zh,zero,rs}` or a single file
+    /// `third_party/<name>.{zh,zero,rs}` (paths like `foo/bar` are kept).
+    fn third_party_candidates(&self, name: &str) -> Vec<PathBuf> {
+        let Some(tp) = &self.third_party else {
+            return Vec::new();
+        };
+        let p = Path::new(name);
+        let mut out = Vec::new();
+        if p.extension().is_none() {
+            if let Some(file_name) = p.file_name().and_then(|s| s.to_str()) {
+                for ext in ["zh", "zero", "rs"] {
+                    out.push(tp.join(p).join(format!("{file_name}.{ext}")));
+                    out.push(tp.join(format!("{name}.{ext}")));
+                }
+            }
+        } else {
+            out.push(tp.join(p));
+        }
+        out
+    }
+
+    /// Resolve `name` inside the third-party library directory.
+    fn resolve_third_party(&self, name: &str) -> Option<PathBuf> {
+        // 1. Same-name candidates: `third_party/<name>/<name>.{zh,zero,rs}`
+        //    or a single file `third_party/<name>.{zh,zero,rs}`.
+        if let Some(p) = self
+            .third_party_candidates(name)
+            .into_iter()
+            .find(|p| p.is_file())
+        {
+            return Some(p);
+        }
+        // 2. Directory library with any entry file: `third_party/<name>/`
+        //    containing one `.zh` / `.zero` / `.rs` file (e.g. a git repo
+        //    whose main file has a different name).
+        let tp = self.third_party.as_ref()?;
+        let dir = tp.join(name);
+        if dir.is_dir() {
+            for ext in ["zh", "zero", "rs"] {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext)
+                        {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Register the functions of the main program (including `main`).
@@ -134,20 +191,31 @@ impl Loader {
                 continue;
             }
 
-            // 3. header files
-            let path = self.resolve_file(&imp.name, dir).ok_or_else(|| {
-                let searched = self
-                    .candidates(&imp.name, dir)
-                    .into_iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                CompileError::at(
-                    format!("cannot find header '{}' (searched: {searched})", imp.name),
-                    file.to_string(),
-                    imp.span,
-                )
-            })?;
+            // 3. header files: local first, then the third-party directory.
+            let path = self
+                .resolve_file(&imp.name, dir)
+                .or_else(|| self.resolve_third_party(&imp.name))
+                .ok_or_else(|| {
+                    let mut searched: Vec<String> = self
+                        .candidates(&imp.name, dir)
+                        .into_iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    searched.extend(
+                        self.third_party_candidates(&imp.name)
+                            .into_iter()
+                            .map(|p| p.display().to_string()),
+                    );
+                    CompileError::at(
+                        format!(
+                            "cannot find header '{}' (searched: {})",
+                            imp.name,
+                            searched.join(", ")
+                        ),
+                        file.to_string(),
+                        imp.span,
+                    )
+                })?;
 
             let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
             if !self.imported_files.insert(canonical.clone()) {
@@ -350,5 +418,75 @@ impl Loader {
 
     fn resolve_file(&self, name: &str, dir: &Path) -> Option<PathBuf> {
         self.candidates(name, dir).into_iter().find(|p| p.is_file())
+    }
+}
+
+/// Locate the third-party library directory. Resolution order:
+/// 1. `ZERO_THIRD_PARTY` environment variable;
+/// 2. walk up from `root_dir` looking for a `third_party/` directory.
+fn find_third_party(root_dir: &Path) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("ZERO_THIRD_PARTY") {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    let mut dir = root_dir;
+    loop {
+        let candidate = dir.join("third_party");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        match dir.parent() {
+            Some(p) => dir = p,
+            None => break,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Create an isolated project root with a `third_party/<name>/<name>.zh`
+    /// library, and return the project root path.
+    fn tp_project(name: &str, lib_src: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("zeroc_tp_{}_{name}", std::process::id()));
+        let lib_dir = dir.join("third_party").join(name);
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(lib_dir.join(format!("{name}.zh")), lib_src).unwrap();
+        dir
+    }
+
+    #[test]
+    fn imports_library_from_third_party_dir() {
+        let root = tp_project(
+            "mylib",
+            "func greet(x): {\n    return x\n}\nfunc double(n): {\n    return n * 2\n}\n",
+        );
+        let src = "import io\nimport mylib\nfn main() { greet(1) }";
+        let prog = parser::parse(src, "test.zero").unwrap();
+        let mut loader = Loader::new(&root);
+        loader.register_main(&prog, "test.zero").unwrap();
+        loader.load(&prog, "test.zero").unwrap();
+        assert!(loader.functions.contains_key("greet"));
+        assert!(loader.functions.contains_key("double"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_library_reports_search_paths() {
+        let root = std::env::temp_dir().join(format!("zeroc_tp_miss_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("third_party")).unwrap();
+        let src = "import io\nimport nosuchlib\nfn main() { 1 }";
+        let prog = parser::parse(src, "test.zero").unwrap();
+        let mut loader = Loader::new(&root);
+        loader.register_main(&prog, "test.zero").unwrap();
+        let err = loader.load(&prog, "test.zero").unwrap_err();
+        assert!(err.message.contains("cannot find header 'nosuchlib'"));
+        assert!(err.message.contains("third_party"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
