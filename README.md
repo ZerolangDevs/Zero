@@ -242,13 +242,15 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
 ```
 
 - `zero <input.zero>` — default: compile and build a native executable for
-  the current platform with the **LLVM backend**: emits LLVM IR
-  (`<stem>.ll`) and compiles it with `clang` together with an embedded C
-  runtime (`crates/zeroc-llvm/src/runtime.c`). Programs that need Rust-only
-  features (`call_rust`, `scope lowlevel`, `win`, `network`, `server`,
-  `try`/`catch`, io streams) automatically fall back to the Rust backend
-  (`rustc`, or a Cargo project with Slint / ureq). Set `ZERO_CLANG` to
-  choose a specific clang binary.
+  the current platform with the **LLVM backend** (primary compiler): emits
+  LLVM IR (`<stem>.ll`) and compiles it with `clang` together with an
+  embedded C runtime (`crates/zeroc-llvm/src/runtime.c`). **Backend
+  routing:** the Rust compiler (`rustc`, or Cargo for `win`/`network`) is
+  used only for programs that need `try`/`catch`, io streams
+  (`set_stream` / `streaming` / `stop_streaming`), `call_rust` / `scope
+  lowlevel`, or `win` / `network` / `server`; the chosen backend is printed
+  (`note: using Rust backend (try/catch)`). Set `ZERO_CLANG` to choose a
+  specific clang binary.
 - Optimization levels (default `-o2`):
   - `-o1` no optimization (fastest build);
   - `-o2` high value optimization (`opt-level=2` + strip / release + thin
@@ -256,7 +258,7 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
   - `-o3` full optimization (`opt-level=3` + `lto=fat` + single codegen
     unit).
 - `zero <input.zero> -llvm [-o out.ll]` — only generate LLVM IR
-  (stdout if no `-o`).
+  (stdout if no `-o`); errors for programs that need the Rust backend.
 - `zero <input.zero> -rust [-o out.rs]` — only generate Rust source
   (stdout if no `-o`) with the Rust backend.
 - `zero <input.zero> -wasm [-o out.wasm]` — generate Rust, compile it to

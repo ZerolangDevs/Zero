@@ -59,6 +59,14 @@ pub fn emit_llvm(input: &Path, output: Option<&Path>) -> ExitCode {
         Ok(a) => a,
         Err(code) => return code,
     };
+    let choice = driver::select_backend(&analysis);
+    if choice.backend == driver::Backend::Rust {
+        eprintln!(
+            "error: this program needs the Rust backend ({}); -llvm cannot compile it",
+            choice.reason.unwrap_or("Rust-only feature")
+        );
+        return ExitCode::FAILURE;
+    }
     let module = match driver::emit_llvm(&analysis) {
         Ok(m) => m,
         Err(unsupported) => {
@@ -103,27 +111,38 @@ pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
         }
     };
 
-    // 1) LLVM backend: emit LLVM IR, compile with clang + the C runtime.
-    match driver::emit_llvm(&analysis) {
-        Ok(module) => {
-            let ll_path = PathBuf::from(format!("{stem}.ll"));
-            if let Err(e) = std::fs::write(&ll_path, &module.ir) {
-                eprintln!("error: cannot write '{}': {e}", ll_path.display());
-                return ExitCode::FAILURE;
-            }
-            println!("✓ generated {}", ll_path.display());
-            match build_with_clang(&ll_path, &exe_path, opt) {
-                Ok(()) => {
-                    println!("✓ built {}", exe_path.display());
-                    return ExitCode::SUCCESS;
-                }
-                Err(e) => {
-                    eprintln!("note: LLVM build failed ({e}); falling back to Rust backend");
-                }
-            }
+    // 1) Backend routing: LLVM is the primary compiler; the Rust compiler
+    //    is used only for Rust-only features (try/catch, io streams,
+    //    call_rust/lowlevel, win/network/server).
+    let choice = driver::select_backend(&analysis);
+    if choice.backend == driver::Backend::Rust {
+        if let Some(reason) = choice.reason {
+            eprintln!("note: using Rust backend ({reason})");
         }
-        Err(unsupported) => {
-            eprintln!("note: LLVM backend skipped ({unsupported}); using Rust backend");
+    } else {
+        match driver::emit_llvm(&analysis) {
+            Ok(module) => {
+                let ll_path = PathBuf::from(format!("{stem}.ll"));
+                if let Err(e) = std::fs::write(&ll_path, &module.ir) {
+                    eprintln!("error: cannot write '{}': {e}", ll_path.display());
+                    return ExitCode::FAILURE;
+                }
+                println!("✓ generated {}", ll_path.display());
+                match build_with_clang(&ll_path, &exe_path, opt) {
+                    Ok(()) => {
+                        println!("✓ built {}", exe_path.display());
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(e) => {
+                        eprintln!("note: LLVM build failed ({e}); falling back to Rust backend");
+                    }
+                }
+            }
+            Err(unsupported) => {
+                eprintln!(
+                    "note: LLVM backend cannot compile this program ({unsupported}); using Rust backend"
+                );
+            }
         }
     }
 

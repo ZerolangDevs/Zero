@@ -173,6 +173,163 @@ pub fn emit_llvm(a: &Analysis) -> Result<llvm::Module, llvm::Unsupported> {
     llvm::generate(&a.program, &a.loader)
 }
 
+/// Which codegen backend compiles a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// Primary compiler: LLVM IR + clang + C runtime.
+    Llvm,
+    /// Rust compiler (rustc / cargo) for Rust-only features.
+    Rust,
+}
+
+/// Backend routing decision for an analysed program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendChoice {
+    pub backend: Backend,
+    /// Why the Rust backend is required (`None` when LLVM is used).
+    pub reason: Option<&'static str>,
+}
+
+/// Choose the compiler backend for an analysed program.
+///
+/// LLVM is the primary compiler. The Rust backend is selected only when the
+/// program needs Rust-only features: `try`/`catch`, io streams
+/// (`set_stream` / `streaming` / `stop_streaming`), `call_rust` / `scope
+/// lowlevel` (raw Rust), or `win` / `network` / `server`.
+pub fn select_backend(a: &Analysis) -> BackendChoice {
+    match rust_only_reason(a) {
+        Some(reason) => BackendChoice {
+            backend: Backend::Rust,
+            reason: Some(reason),
+        },
+        None => BackendChoice {
+            backend: Backend::Llvm,
+            reason: None,
+        },
+    }
+}
+
+fn rust_only_reason(a: &Analysis) -> Option<&'static str> {
+    if a.loader.win_imported {
+        return Some("win (Slint)");
+    }
+    if a.loader.net_imported {
+        return Some("network");
+    }
+    let io = a.loader.io_imported;
+    for item in &a.program.items {
+        if let Some(r) = item_reason(item, io) {
+            return Some(r);
+        }
+    }
+    for (_, hp) in &a.loader.zero_headers {
+        for item in &hp.items {
+            if let Some(r) = item_reason(item, io) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+fn item_reason(item: &ast::Item, io: bool) -> Option<&'static str> {
+    match item {
+        ast::Item::Import(_) => None,
+        ast::Item::Top(s) => stmt_reason(s, io),
+        ast::Item::Function(f) => block_reason(&f.body, io),
+    }
+}
+
+fn block_reason(b: &ast::Block, io: bool) -> Option<&'static str> {
+    match b {
+        ast::Block::Raw(_) => Some("scope lowlevel"),
+        ast::Block::Stmts(stmts) => stmts.iter().find_map(|s| stmt_reason(s, io)),
+    }
+}
+
+fn stmt_reason(s: &ast::Stmt, io: bool) -> Option<&'static str> {
+    use ast::Stmt;
+    match s {
+        Stmt::Assign { value, .. } => expr_reason(value, io),
+        Stmt::Expr(e) => expr_reason(e, io),
+        Stmt::Return { value } => value.as_ref().and_then(|e| expr_reason(e, io)),
+        Stmt::WinCreate { .. } => Some("win"),
+        Stmt::Break { .. } | Stmt::Continue { .. } => None,
+        Stmt::Scope { kind, block, .. } => match kind {
+            ast::ScopeKind::LowLevel => Some("scope lowlevel"),
+            ast::ScopeKind::HighLevel => block_reason(block, io),
+        },
+        Stmt::If {
+            cond,
+            then,
+            else_ifs,
+            else_branch,
+        } => expr_reason(cond, io)
+            .or_else(|| block_reason(then, io))
+            .or_else(|| {
+                else_ifs
+                    .iter()
+                    .find_map(|(c, b)| expr_reason(c, io).or_else(|| block_reason(b, io)))
+            })
+            .or_else(|| else_branch.as_ref().and_then(|b| block_reason(b, io))),
+        Stmt::While { cond, body } => expr_reason(cond, io).or_else(|| block_reason(body, io)),
+        Stmt::For {
+            start,
+            end,
+            step,
+            body,
+            ..
+        } => expr_reason(start, io)
+            .or_else(|| expr_reason(end, io))
+            .or_else(|| expr_reason(step, io))
+            .or_else(|| block_reason(body, io)),
+        Stmt::Each { iter, body, .. } => expr_reason(iter, io).or_else(|| block_reason(body, io)),
+        Stmt::Switch {
+            value,
+            arms,
+            default,
+        } => expr_reason(value, io)
+            .or_else(|| {
+                arms.iter()
+                    .find_map(|(v, b)| expr_reason(v, io).or_else(|| block_reason(b, io)))
+            })
+            .or_else(|| default.as_ref().and_then(|b| block_reason(b, io))),
+        Stmt::Try { .. } => Some("try/catch"),
+    }
+}
+
+fn expr_reason(e: &ast::Expr, io: bool) -> Option<&'static str> {
+    use ast::Expr;
+    match e {
+        Expr::Int(..)
+        | Expr::Float(..)
+        | Expr::Str(..)
+        | Expr::Bool(..)
+        | Expr::Nil(..)
+        | Expr::Ident(..) => None,
+        Expr::Call { callee, args, .. } => {
+            if callee == "call_rust" {
+                return Some("call_rust");
+            }
+            if io
+                && matches!(
+                    callee.as_str(),
+                    "set_stream" | "streaming" | "stop_streaming"
+                )
+            {
+                return Some("io streams");
+            }
+            args.iter().find_map(|a| expr_reason(a, io))
+        }
+        Expr::TypeTo { value, .. } => expr_reason(value, io),
+        Expr::NetCall { .. } => Some("network"),
+        Expr::ServerCall { .. } => Some("server"),
+        Expr::WinOp { .. } => Some("win"),
+        Expr::Binary { lhs, rhs, .. } => expr_reason(lhs, io).or_else(|| expr_reason(rhs, io)),
+        Expr::Unary { operand, .. } => expr_reason(operand, io),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +346,65 @@ mod tests {
         assert!(ir.contains("define i32 @main()"));
         assert!(ir.contains("call ptr @zero_add"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn analyze_src(name: &str, src: &str) -> Analysis {
+        let path =
+            std::env::temp_dir().join(format!("zeroc_driver_{}_{}.zero", name, std::process::id()));
+        std::fs::write(&path, src).unwrap();
+        let a = analyze(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        a
+    }
+
+    #[test]
+    fn llvm_is_the_primary_backend() {
+        let a = analyze_src(
+            "llvm_default",
+            "import io\nx = 1 + 2\nprint(\"{}\\n\", x)\n",
+        );
+        let c = select_backend(&a);
+        assert_eq!(c.backend, Backend::Llvm);
+        assert!(c.reason.is_none());
+    }
+
+    #[test]
+    fn rust_only_features_route_to_rust() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "trycatch",
+                "import control\ntry:\n    x = 1\ncatch e:\n    x = 2\n",
+                "try/catch",
+            ),
+            ("iostrm", "import io\nset_stream(\"shell\")\n", "io streams"),
+            ("callrust", "call_rust(\"let x = 1;\")\n", "call_rust"),
+            (
+                "lowlevel",
+                "scope lowlevel { let x = 1; }\n",
+                "scope lowlevel",
+            ),
+            (
+                "winlib",
+                "import win\nw<win> = {x=1}\nw.update()\n",
+                "win (Slint)",
+            ),
+            (
+                "netlib",
+                "import network\nnet.get(\"http://x\")\n",
+                "network",
+            ),
+            (
+                "srvlib",
+                "import server\nfunc cb(): { return 1 }\nserver.get(\"/\", cb)\n",
+                "server",
+            ),
+        ];
+        for (name, src, want) in cases {
+            let a = analyze_src(name, src);
+            let c = select_backend(&a);
+            assert_eq!(c.backend, Backend::Rust, "case {name}");
+            assert_eq!(c.reason, Some(*want), "case {name}");
+        }
     }
 
     #[test]

@@ -167,9 +167,9 @@ cargo run -- examples\hello.zero -wasm -o hello.wasm # WebAssembly
 cargo run -- examples\hello.zero -o3   # 完全优化（LTO）
 ```
 
-- `zero <input.zero>` —— 默认：用 **LLVM 后端**编译并构建当前平台的原生可执行文件：生成 LLVM IR（`<stem>.ll`），再交给 `clang` 与内嵌的 C 运行时（`crates/zeroc-llvm/src/runtime.c`）一起编译链接。需要 Rust 专有特性的程序（`call_rust`、`scope lowlevel`、`win`、`network`、`server`、`try`/`catch`、io 流）会自动回落到 Rust 后端（`rustc`，`win`/`network` 用 Cargo 工程）。可用 `ZERO_CLANG` 环境变量指定 clang。
+- `zero <input.zero>` —— 默认：用 **LLVM 后端**（主编译器）编译并构建当前平台的原生可执行文件：生成 LLVM IR（`<stem>.ll`），再交给 `clang` 与内嵌的 C 运行时（`crates/zeroc-llvm/src/runtime.c`）一起编译链接。**后端分工**：只有用到 `try`/`catch`、io 流（`set_stream` / `streaming` / `stop_streaming`）、`call_rust` / `scope lowlevel`，或 `win` / `network` / `server` 的程序才交给 Rust 编译器（`rustc`；`win`/`network` 用 Cargo 工程），并会打印所选后端（如 `note: using Rust backend (try/catch)`）。可用 `ZERO_CLANG` 环境变量指定 clang。
 - 优化档位（默认 `-o2`）：`-o1` 无优化（构建最快）；`-o2` 高性价比（`opt-level=2` + strip / win 用 release + thin LTO）；`-o3` 完全优化（`opt-level=3` + `lto=fat` + 单 codegen 单元）。
-- `zero <input.zero> -llvm [-o out.ll]` —— 只生成 LLVM IR（无 `-o` 时输出到标准输出）。
+- `zero <input.zero> -llvm [-o out.ll]` —— 只生成 LLVM IR（无 `-o` 时输出到标准输出）；需要 Rust 后端的程序会直接报错。
 - `zero <input.zero> -rust [-o out.rs]` —— 用 Rust 后端只生成 Rust 源码（无 `-o` 时输出到标准输出）。
 - `zero <input.zero> -wasm [-o out.wasm]` —— 生成 Rust、编译为 WebAssembly，并输出 `<out>.js` 运行时胶水（可能需要 `rustup target add wasm32-unknown-unknown`）。胶水把 `print` 桥接到宿主控制台、把 `net.*` HTTP 桥接到 fetch/XHR，因此 wasm 也支持 `network` 程序。运行方式：`node out.js` 或在浏览器中加载 `out.wasm`。
 - `zero <input.zero> -errors` —— 静态错误扫描（不构建）：解析并检查整个程序，收集所有语法与语义错误，输出 TOML 风格错误列表（`errors = ["e1", "e2"]`，随后是 `[error.e1]` 段，含 `e1.error` 与 `e1.scope = [1.1, 1.5]`）。`scope` 为 `行.列` 对：整数部分为 1 起始的行号，小数部分为该行内的 1 起始列号（第几个字符）。无错误退出码 0，有错误退出码 1。
