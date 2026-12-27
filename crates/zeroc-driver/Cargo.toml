@@ -1,0 +1,13 @@
+[package]
+name = "zeroc-driver"
+version = "0.3.0"
+edition = "2021"
+
+[dependencies]
+zeroc-ast = { path = "../zeroc-ast" }
+zeroc-codegen = { path = "../zeroc-codegen" }
+zeroc-diag = { path = "../zeroc-diag" }
+zeroc-import = { path = "../zeroc-import" }
+zeroc-llvm = { path = "../zeroc-llvm" }
+zeroc-parser = { path = "../zeroc-parser" }
+zeroc-scope = { path = "../zeroc-scope" }

@@ -1,0 +1,997 @@
+/* zeroc-llvm runtime (C) — dynamic ZVal values + std helpers for the LLVM backend.
+ * Compiled together with the generated LLVM IR by clang.
+ * Semantics mirror `crates/zeroc-codegen/src/runtime.rs` and std/lowlevel_*.rs.
+ */
+#define _CRT_SECURE_NO_WARNINGS
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#define ZV_NIL 0
+#define ZV_INT 1
+#define ZV_FLOAT 2
+#define ZV_BOOL 3
+#define ZV_STR 4
+
+typedef struct ZVal {
+    int32_t tag;
+    union {
+        int64_t i;
+        double f;
+        int32_t b;
+        struct {
+            char *p;
+            int64_t n;
+        } s;
+    } u;
+} ZVal;
+
+/* ---- allocation ---- */
+
+static void *zv_malloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) {
+        fputs("out of memory\n", stderr);
+        exit(1);
+    }
+    return p;
+}
+
+static ZVal *zv_new(int32_t tag) {
+    ZVal *v = (ZVal *)zv_malloc(sizeof(ZVal));
+    memset(v, 0, sizeof(ZVal));
+    v->tag = tag;
+    return v;
+}
+
+static char *zv_strdup_n(const char *s, int64_t n) {
+    if (n < 0) n = 0;
+    char *p = (char *)zv_malloc((size_t)n + 1);
+    if (n > 0 && s) memcpy(p, s, (size_t)n);
+    p[n] = '\0';
+    return p;
+}
+
+static char *zv_strdup(const char *s) {
+    return zv_strdup_n(s, (int64_t)strlen(s));
+}
+
+/* ---- constructors (exported to LLVM IR) ---- */
+
+ZVal *zero_nil(void) { return zv_new(ZV_NIL); }
+
+ZVal *zero_int(int64_t n) {
+    ZVal *v = zv_new(ZV_INT);
+    v->u.i = n;
+    return v;
+}
+
+ZVal *zero_float(double f) {
+    ZVal *v = zv_new(ZV_FLOAT);
+    v->u.f = f;
+    return v;
+}
+
+ZVal *zero_bool(int32_t b) {
+    ZVal *v = zv_new(ZV_BOOL);
+    v->u.b = b ? 1 : 0;
+    return v;
+}
+
+ZVal *zero_str(const char *p, int64_t n) {
+    ZVal *v = zv_new(ZV_STR);
+    v->u.s.p = zv_strdup_n(p, n);
+    v->u.s.n = n < 0 ? 0 : n;
+    return v;
+}
+
+/* ---- inspection ---- */
+
+int32_t zero_tag(const ZVal *v) { return v ? v->tag : ZV_NIL; }
+
+int32_t zero_truthy(const ZVal *v) {
+    if (!v) return 0;
+    switch (v->tag) {
+        case ZV_INT: return v->u.i != 0;
+        case ZV_FLOAT: return v->u.f != 0.0;
+        case ZV_BOOL: return v->u.b != 0;
+        case ZV_STR: return v->u.s.n > 0;
+        default: return 0;
+    }
+}
+
+int64_t zero_as_int(const ZVal *v) {
+    return (v && v->tag == ZV_INT) ? v->u.i : 0;
+}
+
+int64_t zero_as_int_or(const ZVal *v, int64_t def) {
+    return (v && v->tag == ZV_INT) ? v->u.i : def;
+}
+
+static const char *zv_type_name(const ZVal *v) {
+    if (!v) return "nil";
+    switch (v->tag) {
+        case ZV_INT: return "int";
+        case ZV_FLOAT: return "float";
+        case ZV_BOOL: return "bool";
+        case ZV_STR: return "str";
+        default: return "nil";
+    }
+}
+
+/* Format a double like Rust's `f64::to_string` (shortest round-trip). */
+static void zv_fmt_double(char *buf, size_t cap, double f) {
+    if (isnan(f)) {
+        snprintf(buf, cap, "NaN");
+        return;
+    }
+    if (isinf(f)) {
+        snprintf(buf, cap, f < 0 ? "-inf" : "inf");
+        return;
+    }
+    if (f == 0.0) {
+        snprintf(buf, cap, signbit(f) ? "-0" : "0");
+        return;
+    }
+    for (int prec = 1; prec <= 17; prec++) {
+        snprintf(buf, cap, "%.*g", prec, f);
+        if (strtod(buf, NULL) == f) return;
+    }
+}
+
+/* Convert any ZVal to a heap-allocated C string. */
+static char *zv_cstr(const ZVal *v) {
+    char buf[64];
+    if (!v) return zv_strdup("nil");
+    switch (v->tag) {
+        case ZV_INT:
+            snprintf(buf, sizeof buf, "%lld", (long long)v->u.i);
+            return zv_strdup(buf);
+        case ZV_FLOAT:
+            zv_fmt_double(buf, sizeof buf, v->u.f);
+            return zv_strdup(buf);
+        case ZV_BOOL:
+            return zv_strdup(v->u.b ? "true" : "false");
+        case ZV_STR:
+            return zv_strdup_n(v->u.s.p, v->u.s.n);
+        default:
+            return zv_strdup("nil");
+    }
+}
+
+/* ---- arithmetic ---- */
+
+static int zv_is_num(const ZVal *v) {
+    return v && (v->tag == ZV_INT || v->tag == ZV_FLOAT);
+}
+
+static double zv_num(const ZVal *v) {
+    return v->tag == ZV_FLOAT ? v->u.f : (double)v->u.i;
+}
+
+ZVal *zero_add(const ZVal *a, const ZVal *b) {
+    if (!a || !b) return zero_nil();
+    if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i + b->u.i);
+    if (zv_is_num(a) && zv_is_num(b)) return zero_float(zv_num(a) + zv_num(b));
+    if (a->tag == ZV_STR || b->tag == ZV_STR) {
+        char *sa = zv_cstr(a);
+        char *sb = zv_cstr(b);
+        size_t la = strlen(sa), lb = strlen(sb);
+        char *buf = (char *)zv_malloc(la + lb + 1);
+        memcpy(buf, sa, la);
+        memcpy(buf + la, sb, lb + 1);
+        ZVal *r = zero_str(buf, (int64_t)(la + lb));
+        free(sa);
+        free(sb);
+        free(buf);
+        return r;
+    }
+    return zero_nil();
+}
+
+ZVal *zero_sub(const ZVal *a, const ZVal *b) {
+    if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
+    if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i - b->u.i);
+    return zero_float(zv_num(a) - zv_num(b));
+}
+
+ZVal *zero_mul(const ZVal *a, const ZVal *b) {
+    if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
+    if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i * b->u.i);
+    return zero_float(zv_num(a) * zv_num(b));
+}
+
+ZVal *zero_div(const ZVal *a, const ZVal *b) {
+    if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
+    if (zv_num(b) == 0.0) return zero_nil();
+    if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i / b->u.i);
+    return zero_float(zv_num(a) / zv_num(b));
+}
+
+ZVal *zero_rem(const ZVal *a, const ZVal *b) {
+    if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
+    if (zv_num(b) == 0.0) return zero_nil();
+    if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i % b->u.i);
+    return zero_float(fmod(zv_num(a), zv_num(b)));
+}
+
+ZVal *zero_neg(const ZVal *a) {
+    if (!a) return zero_nil();
+    if (a->tag == ZV_INT) return zero_int(-a->u.i);
+    if (a->tag == ZV_FLOAT) return zero_float(-a->u.f);
+    return zero_nil();
+}
+
+ZVal *zero_not(const ZVal *a) { return zero_bool(!zero_truthy(a)); }
+
+/* ---- comparisons ---- */
+
+static int zv_eq_raw(const ZVal *a, const ZVal *b) {
+    if (!a || !b) return a == b;
+    if (zv_is_num(a) && zv_is_num(b)) return zv_num(a) == zv_num(b);
+    if (a->tag != b->tag) return 0;
+    switch (a->tag) {
+        case ZV_STR:
+            return a->u.s.n == b->u.s.n &&
+                   memcmp(a->u.s.p, b->u.s.p, (size_t)a->u.s.n) == 0;
+        case ZV_BOOL:
+            return a->u.b == b->u.b;
+        case ZV_NIL:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+ZVal *zero_eq(const ZVal *a, const ZVal *b) { return zero_bool(zv_eq_raw(a, b)); }
+ZVal *zero_ne(const ZVal *a, const ZVal *b) { return zero_bool(!zv_eq_raw(a, b)); }
+
+/* Returns 1 when comparable (result in *out: -1/0/1), 0 otherwise. */
+static int zv_cmp(const ZVal *a, const ZVal *b, int *out) {
+    if (!a || !b) return 0;
+    if (zv_is_num(a) && zv_is_num(b)) {
+        double x = zv_num(a), y = zv_num(b);
+        *out = x < y ? -1 : (x > y ? 1 : 0);
+        return 1;
+    }
+    if (a->tag == ZV_STR && b->tag == ZV_STR) {
+        int64_t n = a->u.s.n < b->u.s.n ? a->u.s.n : b->u.s.n;
+        int c = memcmp(a->u.s.p, b->u.s.p, (size_t)n);
+        if (c == 0) c = (a->u.s.n > b->u.s.n) - (a->u.s.n < b->u.s.n);
+        *out = c < 0 ? -1 : (c > 0 ? 1 : 0);
+        return 1;
+    }
+    return 0;
+}
+
+ZVal *zero_lt(const ZVal *a, const ZVal *b) {
+    int c = 0;
+    return zero_bool(zv_cmp(a, b, &c) && c < 0);
+}
+
+ZVal *zero_le(const ZVal *a, const ZVal *b) {
+    int c = 0;
+    return zero_bool(zv_cmp(a, b, &c) && c <= 0);
+}
+
+ZVal *zero_gt(const ZVal *a, const ZVal *b) {
+    int c = 0;
+    return zero_bool(zv_cmp(a, b, &c) && c > 0);
+}
+
+ZVal *zero_ge(const ZVal *a, const ZVal *b) {
+    int c = 0;
+    return zero_bool(zv_cmp(a, b, &c) && c >= 0);
+}
+
+/* ---- type checks and conversions ---- */
+
+static void zv_fatal_type(const char *want, const ZVal *v) {
+    fprintf(stderr, "type error: expected %s, got %s\n", want, zv_type_name(v));
+    exit(1);
+}
+
+void zero_check_type(const ZVal *v, int32_t ty) {
+    int ok = 0;
+    switch (ty) {
+        case 1: ok = v && v->tag == ZV_INT; break;
+        case 2: ok = v && v->tag == ZV_FLOAT; break;
+        case 3: ok = v && v->tag == ZV_STR; break;
+        case 4: ok = v && v->tag == ZV_BOOL; break;
+        default: return;
+    }
+    if (!ok) {
+        const char *want = ty == 1 ? "int" : ty == 2 ? "float" : ty == 3 ? "string" : "bool";
+        zv_fatal_type(want, v);
+    }
+}
+
+static char *zv_trim_dup(const char *s, int64_t n) {
+    int64_t a = 0, b = n;
+    while (a < b && isspace((unsigned char)s[a])) a++;
+    while (b > a && isspace((unsigned char)s[b - 1])) b--;
+    return zv_strdup_n(s + a, b - a);
+}
+
+static int zv_try_i64(const char *s, int64_t n, int64_t *out) {
+    char *t = zv_trim_dup(s, n);
+    if (*t == '\0') {
+        free(t);
+        return 0;
+    }
+    errno = 0;
+    char *end = NULL;
+    long long v = strtoll(t, &end, 10);
+    int ok = (errno == 0 && end != t && *end == '\0');
+    if (ok) *out = (int64_t)v;
+    free(t);
+    return ok;
+}
+
+static int zv_try_f64(const char *s, int64_t n, double *out) {
+    char *t = zv_trim_dup(s, n);
+    if (*t == '\0') {
+        free(t);
+        return 0;
+    }
+    errno = 0;
+    char *end = NULL;
+    double v = strtod(t, &end);
+    int ok = (end != t && *end == '\0');
+    if (ok) *out = v;
+    free(t);
+    return ok;
+}
+
+static ZVal *zv_parse_line(const char *s) {
+    int64_t n = (int64_t)strlen(s);
+    int64_t iv = 0;
+    if (zv_try_i64(s, n, &iv)) return zero_int(iv);
+    double fv = 0.0;
+    if (zv_try_f64(s, n, &fv)) return zero_float(fv);
+    char *t = zv_trim_dup(s, n);
+    ZVal *r = NULL;
+    if (strcmp(t, "true") == 0) r = zero_bool(1);
+    else if (strcmp(t, "false") == 0) r = zero_bool(0);
+    free(t);
+    if (r) return r;
+    return zero_str(s, n);
+}
+
+ZVal *zero_to_int(const ZVal *v) {
+    if (!v) return zero_nil();
+    switch (v->tag) {
+        case ZV_INT: return zero_int(v->u.i);
+        case ZV_FLOAT: return zero_int((int64_t)v->u.f);
+        case ZV_BOOL: return zero_int(v->u.b ? 1 : 0);
+        case ZV_STR: {
+            int64_t n = 0;
+            if (zv_try_i64(v->u.s.p, v->u.s.n, &n)) return zero_int(n);
+            return zero_nil();
+        }
+        default: return zero_nil();
+    }
+}
+
+ZVal *zero_to_float(const ZVal *v) {
+    if (!v) return zero_nil();
+    switch (v->tag) {
+        case ZV_INT: return zero_float((double)v->u.i);
+        case ZV_FLOAT: return zero_float(v->u.f);
+        case ZV_BOOL: return zero_float(v->u.b ? 1.0 : 0.0);
+        case ZV_STR: {
+            double f = 0.0;
+            if (zv_try_f64(v->u.s.p, v->u.s.n, &f)) return zero_float(f);
+            return zero_nil();
+        }
+        default: return zero_nil();
+    }
+}
+
+ZVal *zero_to_str(const ZVal *v) {
+    char *s = zv_cstr(v);
+    ZVal *r = zero_str(s, (int64_t)strlen(s));
+    free(s);
+    return r;
+}
+
+ZVal *zero_to_bool(const ZVal *v) { return zero_bool(zero_truthy(v)); }
+
+/* ---- IO ---- */
+
+static void zv_print_formatted(const char *fmt, int64_t fmt_len, ZVal **args, int64_t argc) {
+    int64_t i = 0, ai = 0;
+    while (i < fmt_len) {
+        if (i + 1 < fmt_len && fmt[i] == '{' && fmt[i + 1] == '}') {
+            if (ai < argc) {
+                char *s = zv_cstr(args[ai++]);
+                fputs(s, stdout);
+                free(s);
+            } else {
+                fputs("{}", stdout);
+            }
+            i += 2;
+        } else {
+            fputc(fmt[i], stdout);
+            i++;
+        }
+    }
+    fflush(stdout);
+}
+
+void zero_print_fmt(const char *fmt, int64_t fmt_len, ZVal **args, int64_t argc) {
+    zv_print_formatted(fmt, fmt_len, args, argc);
+}
+
+void zero_print_dyn(const ZVal *fmt, ZVal **args, int64_t argc) {
+    char *s = zv_cstr(fmt);
+    zv_print_formatted(s, (int64_t)strlen(s), args, argc);
+    free(s);
+}
+
+ZVal *zero_input_s(void) {
+    size_t cap = 64, len = 0;
+    char *buf = (char *)zv_malloc(cap);
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
+        if (len + 2 >= cap) {
+            cap *= 2;
+            buf = (char *)realloc(buf, cap);
+            if (!buf) { fputs("out of memory\n", stderr); exit(1); }
+        }
+        buf[len++] = (char)ch;
+    }
+    while (len > 0 && (buf[len - 1] == '\r' || buf[len - 1] == '\n')) len--;
+    buf[len] = '\0';
+    ZVal *r = zv_parse_line(buf);
+    free(buf);
+    return r;
+}
+
+ZVal *zero_input_fmt(const char *fmt, int64_t fmt_len, ZVal **args, int64_t argc) {
+    zv_print_formatted(fmt, fmt_len, args, argc);
+    return zero_input_s();
+}
+
+ZVal *zero_input_dyn(const ZVal *fmt, ZVal **args, int64_t argc) {
+    zero_print_dyn(fmt, args, argc);
+    return zero_input_s();
+}
+
+ZVal *zero_call_sys(const ZVal *cmd) {
+    char *s = zv_cstr(cmd);
+    int rc = system(s);
+    free(s);
+    return zero_int((int64_t)rc);
+}
+
+/* ---- UTF-8 helpers ---- */
+
+static int zv_utf8_step(const unsigned char *p, int64_t remain) {
+    unsigned char c = p[0];
+    if ((c & 0xE0) == 0xC0 && remain >= 2) return 2;
+    if ((c & 0xF0) == 0xE0 && remain >= 3) return 3;
+    if ((c & 0xF8) == 0xF0 && remain >= 4) return 4;
+    return 1;
+}
+
+static int64_t zv_utf8_count(const char *p, int64_t n) {
+    int64_t i = 0, count = 0;
+    while (i < n) {
+        i += zv_utf8_step((const unsigned char *)(p + i), n - i);
+        count++;
+    }
+    return count;
+}
+
+/* Byte offset of the idx-th char, or -1. */
+static int64_t zv_utf8_offset(const char *p, int64_t n, int64_t idx) {
+    int64_t i = 0, count = 0;
+    while (i < n) {
+        if (count == idx) return i;
+        i += zv_utf8_step((const unsigned char *)(p + i), n - i);
+        count++;
+    }
+    return -1;
+}
+
+int64_t zero_str_char_count(const ZVal *v) {
+    if (!v || v->tag != ZV_STR) return 0;
+    return zv_utf8_count(v->u.s.p, v->u.s.n);
+}
+
+ZVal *zero_str_char_at(const ZVal *v, int64_t idx) {
+    if (!v || v->tag != ZV_STR || idx < 0) return zero_nil();
+    int64_t off = zv_utf8_offset(v->u.s.p, v->u.s.n, idx);
+    if (off < 0) return zero_nil();
+    int len = zv_utf8_step((const unsigned char *)(v->u.s.p + off), v->u.s.n - off);
+    return zero_str(v->u.s.p + off, len);
+}
+
+/* ---- lowlevel_math (same names as the Rust std header) ---- */
+
+ZVal *zadd(const ZVal *a, const ZVal *b) { return zero_add(a, b); }
+ZVal *zsub(const ZVal *a, const ZVal *b) { return zero_sub(a, b); }
+ZVal *zmul(const ZVal *a, const ZVal *b) { return zero_mul(a, b); }
+ZVal *zdiv(const ZVal *a, const ZVal *b) { return zero_div(a, b); }
+ZVal *zrem(const ZVal *a, const ZVal *b) { return zero_rem(a, b); }
+ZVal *zneg(const ZVal *a) { return zero_neg(a); }
+
+ZVal *zsqrt(const ZVal *a) {
+    if (!a) return zero_nil();
+    if (a->tag == ZV_FLOAT) return a->u.f >= 0.0 ? zero_float(sqrt(a->u.f)) : zero_nil();
+    if (a->tag == ZV_INT) return a->u.i >= 0 ? zero_float(sqrt((double)a->u.i)) : zero_nil();
+    return zero_nil();
+}
+
+ZVal *zfloor(const ZVal *a) {
+    if (!a) return zero_nil();
+    if (a->tag == ZV_FLOAT) return zero_float(floor(a->u.f));
+    if (a->tag == ZV_INT) return zero_int(a->u.i);
+    return zero_nil();
+}
+
+ZVal *zceil(const ZVal *a) {
+    if (!a) return zero_nil();
+    if (a->tag == ZV_FLOAT) return zero_float(ceil(a->u.f));
+    if (a->tag == ZV_INT) return zero_int(a->u.i);
+    return zero_nil();
+}
+
+ZVal *zround(const ZVal *a) {
+    if (!a) return zero_nil();
+    if (a->tag == ZV_FLOAT) return zero_float(round(a->u.f));
+    if (a->tag == ZV_INT) return zero_int(a->u.i);
+    return zero_nil();
+}
+
+static int zv_int_arg(const ZVal *v, int64_t *out) {
+    if (v && v->tag == ZV_INT) {
+        *out = v->u.i;
+        return 1;
+    }
+    return 0;
+}
+
+ZVal *zabs(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    return zero_int(n < 0 ? -n : n);
+}
+
+ZVal *zsign(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    return zero_int(n > 0 ? 1 : (n < 0 ? -1 : 0));
+}
+
+ZVal *zmax(const ZVal *a, const ZVal *b) {
+    int64_t x = 0, y = 0;
+    if (!zv_int_arg(a, &x) || !zv_int_arg(b, &y)) return zero_nil();
+    return zero_int(x > y ? x : y);
+}
+
+ZVal *zmin(const ZVal *a, const ZVal *b) {
+    int64_t x = 0, y = 0;
+    if (!zv_int_arg(a, &x) || !zv_int_arg(b, &y)) return zero_nil();
+    return zero_int(x < y ? x : y);
+}
+
+ZVal *zclamp(const ZVal *a, const ZVal *lo, const ZVal *hi) {
+    int64_t x = 0, l = 0, h = 0;
+    if (!zv_int_arg(a, &x) || !zv_int_arg(lo, &l) || !zv_int_arg(hi, &h)) return zero_nil();
+    if (x < l) x = l;
+    if (x > h) x = h;
+    return zero_int(x);
+}
+
+ZVal *zpow(const ZVal *a, const ZVal *b) {
+    int64_t base = 0, exp = 0;
+    if (!zv_int_arg(a, &base) || !zv_int_arg(b, &exp)) return zero_nil();
+    if (exp <= 0) return zero_int(1);
+    uint64_t acc = 1, cur = (uint64_t)base;
+    uint64_t e = (uint64_t)exp;
+    while (e > 0) {
+        if (e & 1) acc *= cur;
+        cur *= cur;
+        e >>= 1;
+    }
+    return zero_int((int64_t)acc);
+}
+
+ZVal *zfactorial(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    if (n <= 1) return zero_int(1);
+    uint64_t acc = 1;
+    for (int64_t k = 2; k <= n; k++) acc *= (uint64_t)k;
+    return zero_int((int64_t)acc);
+}
+
+static int64_t zv_gcd(int64_t a, int64_t b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b != 0) {
+        int64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+ZVal *zgcd(const ZVal *a, const ZVal *b) {
+    int64_t x = 0, y = 0;
+    if (!zv_int_arg(a, &x) || !zv_int_arg(b, &y)) return zero_nil();
+    return zero_int(zv_gcd(x, y));
+}
+
+ZVal *zlcm(const ZVal *a, const ZVal *b) {
+    int64_t x = 0, y = 0;
+    if (!zv_int_arg(a, &x) || !zv_int_arg(b, &y)) return zero_nil();
+    if (x == 0 || y == 0) return zero_int(0);
+    int64_t d = zv_gcd(x, y);
+    int64_t r = (x / d) * y;
+    return zero_int(r < 0 ? -r : r);
+}
+
+ZVal *zis_even(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    return zero_bool(n % 2 == 0);
+}
+
+ZVal *zis_odd(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    return zero_bool(n % 2 != 0);
+}
+
+ZVal *zdigit_sum(const ZVal *a) {
+    int64_t n = 0;
+    if (!zv_int_arg(a, &n)) return zero_nil();
+    if (n < 0) n = -n;
+    int64_t s = 0;
+    while (n != 0) {
+        s += n % 10;
+        n /= 10;
+    }
+    return zero_int(s);
+}
+
+/* ---- lowlevel_strings ---- */
+
+ZVal *zlen(const ZVal *a) {
+    if (!a || a->tag != ZV_STR) return zero_nil();
+    return zero_int(zv_utf8_count(a->u.s.p, a->u.s.n));
+}
+
+ZVal *zupper(const ZVal *a) {
+    char *s = zv_cstr(a);
+    for (char *p = s; *p; p++) *p = (char)toupper((unsigned char)*p);
+    ZVal *r = zero_str(s, (int64_t)strlen(s));
+    free(s);
+    return r;
+}
+
+ZVal *zlower(const ZVal *a) {
+    char *s = zv_cstr(a);
+    for (char *p = s; *p; p++) *p = (char)tolower((unsigned char)*p);
+    ZVal *r = zero_str(s, (int64_t)strlen(s));
+    free(s);
+    return r;
+}
+
+ZVal *ztrim(const ZVal *a) {
+    char *s = zv_cstr(a);
+    int64_t n = (int64_t)strlen(s);
+    int64_t lo = 0, hi = n;
+    while (lo < hi && isspace((unsigned char)s[lo])) lo++;
+    while (hi > lo && isspace((unsigned char)s[hi - 1])) hi--;
+    ZVal *r = zero_str(s + lo, hi - lo);
+    free(s);
+    return r;
+}
+
+static int zv_str_contains(const ZVal *a, const ZVal *b) {
+    char *sa = zv_cstr(a);
+    char *sb = zv_cstr(b);
+    int ok = strstr(sa, sb) != NULL;
+    free(sa);
+    free(sb);
+    return ok;
+}
+
+ZVal *zcontains(const ZVal *a, const ZVal *b) {
+    return zero_bool(zv_str_contains(a, b));
+}
+
+ZVal *zstartswith(const ZVal *a, const ZVal *b) {
+    char *sa = zv_cstr(a);
+    char *sb = zv_cstr(b);
+    size_t la = strlen(sa), lb = strlen(sb);
+    int ok = la >= lb && memcmp(sa, sb, lb) == 0;
+    free(sa);
+    free(sb);
+    return zero_bool(ok);
+}
+
+ZVal *zendswith(const ZVal *a, const ZVal *b) {
+    char *sa = zv_cstr(a);
+    char *sb = zv_cstr(b);
+    size_t la = strlen(sa), lb = strlen(sb);
+    int ok = la >= lb && memcmp(sa + la - lb, sb, lb) == 0;
+    free(sa);
+    free(sb);
+    return zero_bool(ok);
+}
+
+ZVal *zis_empty(const ZVal *a) {
+    char *s = zv_cstr(a);
+    int ok = s[0] == '\0';
+    free(s);
+    return zero_bool(ok);
+}
+
+ZVal *zchar_at(const ZVal *a, const ZVal *i) {
+    if (!a || a->tag != ZV_STR || !i || i->tag != ZV_INT) return zero_nil();
+    int64_t idx = i->u.i < 0 ? 0 : i->u.i;
+    int64_t off = zv_utf8_offset(a->u.s.p, a->u.s.n, idx);
+    if (off < 0) return zero_nil();
+    int len = zv_utf8_step((const unsigned char *)(a->u.s.p + off), a->u.s.n - off);
+    return zero_str(a->u.s.p + off, len);
+}
+
+ZVal *zsubstr(const ZVal *a, const ZVal *start, const ZVal *len) {
+    if (!a || a->tag != ZV_STR || !start || start->tag != ZV_INT || !len || len->tag != ZV_INT)
+        return zero_nil();
+    int64_t n = zv_utf8_count(a->u.s.p, a->u.s.n);
+    int64_t st = start->u.i < 0 ? 0 : start->u.i;
+    int64_t l = len->u.i < 0 ? 0 : len->u.i;
+    if (st > n) return zero_nil();
+    int64_t en = st + l;
+    if (en > n) en = n;
+    int64_t boff = zv_utf8_offset(a->u.s.p, a->u.s.n, st);
+    int64_t eoff = zv_utf8_offset(a->u.s.p, a->u.s.n, en);
+    if (boff < 0) boff = a->u.s.n;
+    if (eoff < 0) eoff = a->u.s.n;
+    return zero_str(a->u.s.p + boff, eoff - boff);
+}
+
+ZVal *zreplace(const ZVal *a, const ZVal *from, const ZVal *to) {
+    char *sa = zv_cstr(a);
+    char *sf = zv_cstr(from);
+    char *st = zv_cstr(to);
+    size_t la = strlen(sa), lf = strlen(sf), lt = strlen(st);
+    if (lf == 0) {
+        size_t cap = la * (lt + 1) + 1;
+        char *buf = (char *)zv_malloc(cap);
+        size_t pos = 0;
+        for (size_t i = 0; i < la; i++) {
+            memcpy(buf + pos, st, lt);
+            pos += lt;
+            buf[pos++] = sa[i];
+        }
+        memcpy(buf + pos, st, lt);
+        pos += lt;
+        buf[pos] = '\0';
+        ZVal *r = zero_str(buf, (int64_t)pos);
+        free(buf); free(sa); free(sf); free(st);
+        return r;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i + lf <= la;) {
+        if (memcmp(sa + i, sf, lf) == 0) {
+            count++;
+            i += lf;
+        } else {
+            i++;
+        }
+    }
+    size_t cap = la + count * (lt > lf ? lt - lf : 0) + 1;
+    char *buf = (char *)zv_malloc(cap);
+    size_t pos = 0;
+    for (size_t i = 0; i < la;) {
+        if (i + lf <= la && memcmp(sa + i, sf, lf) == 0) {
+            memcpy(buf + pos, st, lt);
+            pos += lt;
+            i += lf;
+        } else {
+            buf[pos++] = sa[i++];
+        }
+    }
+    buf[pos] = '\0';
+    ZVal *r = zero_str(buf, (int64_t)pos);
+    free(buf); free(sa); free(sf); free(st);
+    return r;
+}
+
+ZVal *zrepeat(const ZVal *a, const ZVal *n) {
+    if (!a || a->tag != ZV_STR || !n || n->tag != ZV_INT) return zero_nil();
+    int64_t k = n->u.i;
+    if (k <= 0) return zero_str("", 0);
+    size_t l = (size_t)a->u.s.n;
+    char *buf = (char *)zv_malloc(l * (size_t)k + 1);
+    for (int64_t i = 0; i < k; i++) memcpy(buf + (size_t)i * l, a->u.s.p, l);
+    buf[l * (size_t)k] = '\0';
+    ZVal *r = zero_str(buf, (int64_t)(l * (size_t)k));
+    free(buf);
+    return r;
+}
+
+ZVal *zreverse(const ZVal *a) {
+    char *s = zv_cstr(a);
+    int64_t n = (int64_t)strlen(s);
+    int64_t count = zv_utf8_count(s, n);
+    char *buf = (char *)zv_malloc((size_t)n + 1);
+    int64_t pos = 0;
+    for (int64_t idx = count - 1; idx >= 0; idx--) {
+        int64_t off = zv_utf8_offset(s, n, idx);
+        int len = zv_utf8_step((const unsigned char *)(s + off), n - off);
+        memcpy(buf + pos, s + off, (size_t)len);
+        pos += len;
+    }
+    buf[pos] = '\0';
+    ZVal *r = zero_str(buf, pos);
+    free(buf);
+    free(s);
+    return r;
+}
+
+ZVal *zindex_of(const ZVal *a, const ZVal *b) {
+    if (!a || a->tag != ZV_STR || !b || b->tag != ZV_STR) return zero_nil();
+    /* byte search using lengths (strings may contain NUL) */
+    int64_t la = a->u.s.n, lb = b->u.s.n;
+    if (lb == 0) return zero_int(0);
+    for (int64_t i = 0; i + lb <= la; i++) {
+        if (memcmp(a->u.s.p + i, b->u.s.p, (size_t)lb) == 0) {
+            return zero_int(zv_utf8_count(a->u.s.p, i));
+        }
+    }
+    return zero_int(-1);
+}
+
+ZVal *zcount(const ZVal *a, const ZVal *b) {
+    char *sa = zv_cstr(a);
+    char *sb = zv_cstr(b);
+    size_t la = strlen(sa), lb = strlen(sb);
+    int64_t count = 0;
+    if (lb == 0) {
+        count = (int64_t)la + 1;
+    } else {
+        for (size_t i = 0; i + lb <= la;) {
+            if (memcmp(sa + i, sb, lb) == 0) {
+                count++;
+                i += lb;
+            } else {
+                i++;
+            }
+        }
+    }
+    free(sa);
+    free(sb);
+    return zero_int(count);
+}
+
+/* ---- lowlevel_sys ---- */
+
+#ifdef _WIN32
+#define ZV_SEP '\\'
+#else
+#define ZV_SEP '/'
+#endif
+
+ZVal *zpath_join(const ZVal *a, const ZVal *b) {
+    char *left = zv_cstr(a);
+    char *right = zv_cstr(b);
+    size_t ll = strlen(left), rl = strlen(right);
+    if (ll == 0) {
+        ZVal *r = zero_str(right, (int64_t)rl);
+        free(left); free(right);
+        return r;
+    }
+    if (rl == 0) {
+        ZVal *r = zero_str(left, (int64_t)ll);
+        free(left); free(right);
+        return r;
+    }
+    int le = left[ll - 1] == '/' || left[ll - 1] == '\\';
+    int rs = right[0] == '/' || right[0] == '\\';
+    size_t need = ll + rl + 2;
+    char *buf = (char *)zv_malloc(need);
+    memcpy(buf, left, ll);
+    size_t pos = ll;
+    if (!le && !rs) buf[pos++] = ZV_SEP;
+    memcpy(buf + pos, right, rl);
+    pos += rl;
+    buf[pos] = '\0';
+    ZVal *r = zero_str(buf, (int64_t)pos);
+    free(buf); free(left); free(right);
+    return r;
+}
+
+ZVal *zformat_path(const ZVal *a) {
+    char *s = zv_cstr(a);
+    size_t n = strlen(s);
+    char *out = (char *)zv_malloc(n + 2);
+    size_t pos = 0;
+    int prev_sep = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '/' || c == '\\') {
+            if (!prev_sep) out[pos++] = ZV_SEP;
+            prev_sep = 1;
+        } else {
+            out[pos++] = c;
+            prev_sep = 0;
+        }
+    }
+    while (pos > 0 && out[pos - 1] == ZV_SEP) pos--;
+    if (pos == 0) {
+        out[pos++] = ZV_SEP;
+    } else if (pos == 2 && isalpha((unsigned char)out[0]) && out[1] == ':') {
+        out[pos++] = ZV_SEP;
+    }
+    out[pos] = '\0';
+    ZVal *r = zero_str(out, (int64_t)pos);
+    free(out);
+    free(s);
+    return r;
+}
+
+ZVal *zuser_path(void) {
+#ifdef _WIN32
+    const char *home = getenv("USERPROFILE");
+#else
+    const char *home = getenv("HOME");
+#endif
+    if (!home) return zero_nil();
+    return zero_str(home, (int64_t)strlen(home));
+}
+
+ZVal *ztaskkill(const ZVal *a) {
+    int ok = 0;
+    if (a && a->tag == ZV_INT) {
+        char cmd[128];
+#ifdef _WIN32
+        snprintf(cmd, sizeof cmd, "taskkill /F /PID %lld >NUL 2>NUL", (long long)a->u.i);
+#else
+        snprintf(cmd, sizeof cmd, "kill -9 %lld >/dev/null 2>&1", (long long)a->u.i);
+#endif
+        ok = system(cmd) == 0;
+    } else if (a && a->tag == ZV_STR) {
+        char *name = zv_cstr(a);
+        size_t n = strlen(name) + 128;
+        char *cmd = (char *)zv_malloc(n);
+#ifdef _WIN32
+        snprintf(cmd, n, "taskkill /F /IM \"%s\" >NUL 2>NUL", name);
+#else
+        snprintf(cmd, n, "pkill -9 \"%s\" >/dev/null 2>&1", name);
+#endif
+        ok = system(cmd) == 0;
+        free(cmd);
+        free(name);
+    }
+    return zero_bool(ok);
+}
+
+/* ---- lowlevel_sleep ---- */
+
+ZVal *zsleep(const ZVal *ms) {
+    int64_t d = 0;
+    if (ms && ms->tag == ZV_INT && ms->u.i > 0) d = ms->u.i;
+    else if (ms && ms->tag == ZV_FLOAT && ms->u.f > 0.0) d = (int64_t)ms->u.f;
+#ifdef _WIN32
+    Sleep((DWORD)d);
+#else
+    usleep((useconds_t)(d * 1000));
+#endif
+    return zero_nil();
+}

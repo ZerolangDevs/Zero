@@ -41,7 +41,7 @@ Zero v0.3
 
 ## 这是什么
 
-Zero 是一门小型、动态、**默认无类型**的语言，它编译成 Rust 源码，再由 `rustc` 编译为原生可执行文件。它是一个"编程语言的底层框架"：大部分时候你能享受脚本语言的轻松，而在需要时又能随时下潜到原生 Rust 或操作系统层面。
+Zero 是一门小型、动态、**默认无类型**的语言：默认降为 LLVM IR 并用 `clang` 编译为原生可执行文件；用到 Rust 专有特性的程序会回落到生成 Rust 源码、再交给 `rustc`。它是一个"编程语言的底层框架"：大部分时候你能享受脚本语言的轻松，而在需要时又能随时下潜到原生 Rust 或操作系统层面。
 
 - **无需 `main` 函数** —— 顶层语句就是程序入口（Python 风格脚本）。
 - **动态变量** —— `name = value` 创建或覆盖变量，无需类型标注（`name = value<const>` 声明为不可变）。赋值会**更新最近存在的绑定**（跨作用域，因此循环可以累加），只有不存在时才创建新变量。
@@ -144,7 +144,7 @@ Zero 无意取代任何语言，它是一座桥梁：连接动态语言的轻松
 | 方面 | Zero | Python | JavaScript | Rust | C |
 | --- | --- | --- | --- | --- | --- |
 | 类型系统 | 动态，可选标注 | 动态 | 动态 | 静态强类型 | 静态弱类型 |
-| 执行方式 | 编译为 Rust，再原生编译 | 解释执行 | 解释 / JIT | 原生编译 | 原生编译 |
+| 执行方式 | LLVM IR 原生编译（Rust 兜底）| 解释执行 | 解释 / JIT | 原生编译 | 原生编译 |
 | 内存安全 | 继承 Rust（安全） | GC | GC | 所有权 / 借用 | 手动管理 |
 | 底层访问 | `call_rust` / `call_sys` / `lowlevel` | `ctypes` / `cffi` | FFI / WASM | 一等公民 | 一等公民 |
 | 标准库 | `io` / `stream`（成长中） | 庞大 | 庞大 | std + crates | libc |
@@ -161,14 +161,16 @@ Zero 无意取代任何语言，它是一座桥梁：连接动态语言的轻松
 ```bash
 cargo build --release              # 构建 zero 编译器
 cargo run -- examples\hello.zero   # 默认：构建原生可执行文件（-o2）
+cargo run -- examples\hello.zero -llvm -o hello.ll   # 只生成 LLVM IR
 cargo run -- examples\hello.zero -rust -o hello.rs   # 只生成 Rust
 cargo run -- examples\hello.zero -wasm -o hello.wasm # WebAssembly
 cargo run -- examples\hello.zero -o3   # 完全优化（LTO）
 ```
 
-- `zero <input.zero>` —— 默认：编译并构建当前平台的原生可执行文件（普通程序用 `rustc`；`win` 程序用含 Slint 的 Cargo 工程）。
+- `zero <input.zero>` —— 默认：用 **LLVM 后端**编译并构建当前平台的原生可执行文件：生成 LLVM IR（`<stem>.ll`），再交给 `clang` 与内嵌的 C 运行时（`crates/zeroc-llvm/src/runtime.c`）一起编译链接。需要 Rust 专有特性的程序（`call_rust`、`scope lowlevel`、`win`、`network`、`server`、`try`/`catch`、io 流）会自动回落到 Rust 后端（`rustc`，`win`/`network` 用 Cargo 工程）。可用 `ZERO_CLANG` 环境变量指定 clang。
 - 优化档位（默认 `-o2`）：`-o1` 无优化（构建最快）；`-o2` 高性价比（`opt-level=2` + strip / win 用 release + thin LTO）；`-o3` 完全优化（`opt-level=3` + `lto=fat` + 单 codegen 单元）。
-- `zero <input.zero> -rust [-o out.rs]` —— 只生成 Rust 源码（无 `-o` 时输出到标准输出）。
+- `zero <input.zero> -llvm [-o out.ll]` —— 只生成 LLVM IR（无 `-o` 时输出到标准输出）。
+- `zero <input.zero> -rust [-o out.rs]` —— 用 Rust 后端只生成 Rust 源码（无 `-o` 时输出到标准输出）。
 - `zero <input.zero> -wasm [-o out.wasm]` —— 生成 Rust、编译为 WebAssembly，并输出 `<out>.js` 运行时胶水（可能需要 `rustup target add wasm32-unknown-unknown`）。胶水把 `print` 桥接到宿主控制台、把 `net.*` HTTP 桥接到 fetch/XHR，因此 wasm 也支持 `network` 程序。运行方式：`node out.js` 或在浏览器中加载 `out.wasm`。
 - `zero <input.zero> -errors` —— 静态错误扫描（不构建）：解析并检查整个程序，收集所有语法与语义错误，输出 TOML 风格错误列表（`errors = ["e1", "e2"]`，随后是 `[error.e1]` 段，含 `e1.error` 与 `e1.scope = [1.1, 1.5]`）。`scope` 为 `行.列` 对：整数部分为 1 起始的行号，小数部分为该行内的 1 起始列号（第几个字符）。无错误退出码 0，有错误退出码 1。
 - `parrot <command>` —— 独立的第三方库包管理器。`parrot install <source> [name]` 安装到 `third_party/`（从当前目录向上查找，或 `ZERO_THIRD_PARTY` 环境变量指定）；`source` 可以是 git URL / 仓库（克隆）或本地文件 / 目录（拷贝）。另有 `parrot uninstall <name>`、`parrot list`、`parrot update [name]`（git pull）。编译时 `import <lib>` 会从 `third_party/` 解析库。parrot 是一只为主人的猫效劳的玄凤鹦鹉，所有提示都用啾啾声（`✓ 啾～ 玄凤鹦鹉为主人的猫装好了 <name> (´｡• ᵕ •｡`)`）。
@@ -179,8 +181,11 @@ cargo run -- examples\hello.zero -o3   # 完全优化（LTO）
 ## 项目结构
 
 ```text
-src/
-  main.rs            命令行入口 + 编译管线（根包 zeroc）
+src/                 zero 命令行（根包 zeroc）
+  main.rs            薄入口：解析参数后按模式分发
+  cli.rs             参数解析 + 用法文本
+  build.rs           构建编排（默认 LLVM/clang，Rust 兜底）
+  commands.rs        `-errors` 静态扫描 + `fmt` 格式化
 crates/              workspace 库 crate
   zeroc-diag/        诊断（源码区间、错误渲染）
   zeroc-lexer/       词法分析（token、lowlevel 原始块扫描）
@@ -188,7 +193,9 @@ crates/              workspace 库 crate
   zeroc-parser/      递归下降解析器
   zeroc-scope/       作用域分析 + 函数 / 类型检查
   zeroc-import/      头文件加载（标准库、加载器）
-  zeroc-codegen/     Rust 代码生成（输出辅助、运行时）
+  zeroc-driver/      统一编译管线：分析 / 检查 / 生成 Rust / 生成 LLVM
+  zeroc-codegen/     Rust 后端（Rust 源码 + 运行时）
+  zeroc-llvm/        LLVM 后端（LLVM IR 发射器 + C 运行时）
   zeroc-fmt/         源码格式化（pretty-printer）
   parrot/            独立包管理器（install / list / update，猫风格提示）
 std/

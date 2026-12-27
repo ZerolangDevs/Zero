@@ -42,6 +42,9 @@ pub struct Codegen<'a> {
     fast: bool,
     /// Callable name -> declared parameter count (for server handlers).
     fn_arity: HashMap<String, usize>,
+    /// Enclosing loop steps: `Some("inc;")` for `for` loops whose `continue`
+    /// must advance the index first, `None` for ordinary loops.
+    loop_steps: Vec<Option<String>>,
 }
 
 /// Compile a program (plus everything loaded from its headers) to Rust.
@@ -68,6 +71,7 @@ pub fn generate(
             .iter()
             .map(|(k, v)| (k.clone(), v.params.len()))
             .collect(),
+        loop_steps: Vec::new(),
     };
 
     // 1. builtin header aliases -> `use` statements
@@ -261,6 +265,12 @@ impl<'a> Codegen<'a> {
                     self.line("break;");
                 }
                 Stmt::Continue { .. } => {
+                    // In a `for` loop the generated `while` does not advance
+                    // on `continue`, so emit the step before continuing.
+                    if let Some(Some(step)) = self.loop_steps.last() {
+                        let step = step.clone();
+                        self.line(&step);
+                    }
                     self.line("continue;");
                 }
                 Stmt::Scope { kind, block, .. } => {
@@ -319,7 +329,9 @@ impl<'a> Codegen<'a> {
                     let c = self.cond_code(cond);
                     self.line(&format!("while {c} {{"));
                     self.indent += 1;
+                    self.loop_steps.push(None);
                     self.gen_block_body(body, None);
+                    self.loop_steps.pop();
                     self.indent -= 1;
                     self.line("}");
                 }
@@ -360,7 +372,10 @@ impl<'a> Codegen<'a> {
                     } else {
                         "ZVal::Int(__zero_i)".to_string()
                     };
+                    self.loop_steps
+                        .push(Some("__zero_i += __zero_loop_step;".to_string()));
                     self.gen_block_body(body, Some((var.as_str(), &init)));
+                    self.loop_steps.pop();
                     self.line("__zero_i += __zero_loop_step;");
                     self.indent -= 1;
                     self.line("}");
@@ -372,7 +387,9 @@ impl<'a> Codegen<'a> {
                         // int-fast 函数中 iter 必为整数范围。
                         self.line("for __zero_i in 0..__zero_each {");
                         self.indent += 1;
+                        self.loop_steps.push(None);
                         self.gen_block_body(body, Some((var.as_str(), "__zero_i")));
+                        self.loop_steps.pop();
                         self.indent -= 1;
                         self.line("}");
                     } else {
@@ -382,7 +399,9 @@ impl<'a> Codegen<'a> {
                         self.indent += 1;
                         self.line("for __zero_i in 0..*__zero_n {");
                         self.indent += 1;
+                        self.loop_steps.push(None);
                         self.gen_block_body(body, Some((var.as_str(), "ZVal::Int(__zero_i)")));
+                        self.loop_steps.pop();
                         self.indent -= 1;
                         self.line("}");
                         self.indent -= 1;
@@ -391,10 +410,12 @@ impl<'a> Codegen<'a> {
                         self.indent += 1;
                         self.line("for __zero_c in __zero_s.chars() {");
                         self.indent += 1;
+                        self.loop_steps.push(None);
                         self.gen_block_body(
                             body,
                             Some((var.as_str(), "ZVal::Str(__zero_c.to_string())")),
                         );
+                        self.loop_steps.pop();
                         self.indent -= 1;
                         self.line("}");
                         self.indent -= 1;
@@ -1144,6 +1165,19 @@ mod tests {
         );
         assert!(out.contains("continue;"));
         assert!(out.contains("break;"));
+    }
+
+    #[test]
+    fn continue_in_for_advances_index() {
+        let out = generate_for(
+            "import control\nfn main() { for i in 0..5:\n    if i == 1:\n        continue\n    print(i) }",
+        );
+        // `continue` must advance the index first, otherwise the generated
+        // `while` loop would spin forever.
+        let idx = out.find("continue;").unwrap();
+        assert!(out[..idx]
+            .trim_end()
+            .ends_with("__zero_i += __zero_loop_step;"));
     }
 
     #[test]

@@ -43,8 +43,10 @@ Zero v0.3
 
 ## What it is
 
-Zero is a small, dynamic, **untyped-by-default** language that compiles to
-Rust source code, which `rustc` then turns into a native binary. It is a
+Zero is a small, dynamic, **untyped-by-default** language. By default it
+lowers to LLVM IR and is compiled to a native binary with `clang`; programs
+that use Rust-specific features fall back to generating Rust source for
+`rustc`. It is a
 "low-level framework" for a language: you get the ease of a scripting
 language most of the time, and the ability to dive down into raw Rust or
 the OS whenever you need it.
@@ -211,7 +213,7 @@ dynamic languages and the power of Rust.
 | Aspect | Zero | Python | JavaScript | Rust | C |
 | --- | --- | --- | --- | --- | --- |
 | Typing | dynamic, optional annotations | dynamic | dynamic | static, strong | static, weak |
-| Execution | compiled to Rust, then native | interpreted | interpreted / JIT | compiled native | compiled native |
+| Execution | LLVM IR → native (Rust fallback) | interpreted | interpreted / JIT | compiled native | compiled native |
 | Memory safety | inherited from Rust (safe) | GC | GC | ownership / borrowing | manual |
 | Low-level access | `call_rust` / `call_sys` / `lowlevel` | `ctypes` / `cffi` | FFI / WASM | first-class | first-class |
 | Std library | `io` / `stream` / `math` (growing) |
@@ -233,22 +235,30 @@ Design trade-offs:
 ```bash
 cargo build --release              # build the `zero` compiler
 cargo run -- examples\hello.zero   # build a native executable (default -o2)
+cargo run -- examples\hello.zero -llvm -o hello.ll   # LLVM IR only
 cargo run -- examples\hello.zero -rust -o hello.rs   # Rust source only
 cargo run -- examples\hello.zero -wasm -o hello.wasm # WebAssembly
 cargo run -- examples\hello.zero -o3   # full optimization (LTO)
 ```
 
 - `zero <input.zero>` — default: compile and build a native executable for
-  the current platform (`rustc`, or a Cargo project with Slint for `win`
-  programs).
+  the current platform with the **LLVM backend**: emits LLVM IR
+  (`<stem>.ll`) and compiles it with `clang` together with an embedded C
+  runtime (`crates/zeroc-llvm/src/runtime.c`). Programs that need Rust-only
+  features (`call_rust`, `scope lowlevel`, `win`, `network`, `server`,
+  `try`/`catch`, io streams) automatically fall back to the Rust backend
+  (`rustc`, or a Cargo project with Slint / ureq). Set `ZERO_CLANG` to
+  choose a specific clang binary.
 - Optimization levels (default `-o2`):
   - `-o1` no optimization (fastest build);
   - `-o2` high value optimization (`opt-level=2` + strip / release + thin
     LTO for `win`);
   - `-o3` full optimization (`opt-level=3` + `lto=fat` + single codegen
     unit).
-- `zero <input.zero> -rust [-o out.rs]` — only generate Rust source
+- `zero <input.zero> -llvm [-o out.ll]` — only generate LLVM IR
   (stdout if no `-o`).
+- `zero <input.zero> -rust [-o out.rs]` — only generate Rust source
+  (stdout if no `-o`) with the Rust backend.
 - `zero <input.zero> -wasm [-o out.wasm]` — generate Rust, compile it to
   WebAssembly, and emit an `<out>.js` runtime glue (`rustup target add
   wasm32-unknown-unknown` may be needed). The glue bridges `print` to the
@@ -283,8 +293,11 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
 ## Project layout
 
 ```text
-src/
-  main.rs            CLI entry + compile pipeline (root package `zeroc`)
+src/                 zero CLI (root package `zeroc`)
+  main.rs            thin entry: parse args and dispatch to a mode
+  cli.rs             argument parsing + usage text
+  build.rs           build orchestration (LLVM/clang default, Rust fallback)
+  commands.rs        `-errors` static scan + `fmt` formatter
 crates/              workspace of library crates
   zeroc-diag/        diagnostics (span, error rendering)
   zeroc-lexer/       tokenizer (token, raw lowlevel block scanner)
@@ -292,7 +305,9 @@ crates/              workspace of library crates
   zeroc-parser/      recursive-descent parser
   zeroc-scope/       scope analysis + function/type checks
   zeroc-import/      header loading (stdlib, loader)
-  zeroc-codegen/     Rust codegen (emit, runtime)
+  zeroc-driver/      shared pipeline: analyze / check / emit Rust / emit LLVM
+  zeroc-codegen/     Rust backend (Rust source + runtime)
+  zeroc-llvm/        LLVM backend (LLVM IR emitter + C runtime)
   zeroc-fmt/         pretty-printer / source formatter
   parrot/            standalone package manager (install/list/update)
 std/
