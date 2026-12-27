@@ -139,17 +139,30 @@ refactor(import): split stdlib loader
 
 ## 与其他语言的对比
 
-Zero 无意取代任何语言，它是一座桥梁：连接动态语言的轻松与 Rust 的强大。
+Zero 无意取代任何语言，它是一座桥梁：连接动态语言的轻松与 Rust / LLVM 的强大。
 
-| 方面 | Zero | Python | JavaScript | Rust | C |
+| 方面 | Zero | C++ (clang) | Rust | Go | Python |
 | --- | --- | --- | --- | --- | --- |
-| 类型系统 | 动态，可选标注 | 动态 | 动态 | 静态强类型 | 静态弱类型 |
-| 执行方式 | LLVM IR 原生编译（Rust 兜底）| 解释执行 | 解释 / JIT | 原生编译 | 原生编译 |
-| 内存安全 | 继承 Rust（安全） | GC | GC | 所有权 / 借用 | 手动管理 |
-| 底层访问 | `call_rust` / `call_sys` / `lowlevel` | `ctypes` / `cffi` | FFI / WASM | 一等公民 | 一等公民 |
-| 标准库 | `io` / `stream`（成长中） | 庞大 | 庞大 | std + crates | libc |
-| 学习曲线 | 低 | 低 | 低–中 | 高 | 中–高 |
-| 最适合 | 教学、脚本、快速原生工具 | 数据 / 胶水 / 通用 | Web / UI | 性能 / 系统 | 嵌入式 / 底层 |
+| 类型系统 | 动态，可选类型标注 | 静态强类型 | 静态强类型 | 静态强类型 | 动态 |
+| 执行方式 | LLVM IR → 原生（Rust 兜底）| 编译为原生（LLVM）| 编译为原生（LLVM）| 编译为原生 + GC | 解释执行 |
+| 内存管理 | arena，暂未 GC（lowlevel 可下潜 Rust）| 手动管理 | 所有权 / 借用 | GC | GC |
+| 底层访问 | `call_rust` / `call_sys` / `scope lowlevel` | 一等公民 | `unsafe` / FFI | cgo / 汇编 | `ctypes` / `cffi` |
+| 标准库 | `io` / `stream` / `math` / `network` / `server` / `win`（成长中）| STL + 生态 | std + crates | 丰富标准库 | 庞大标准库 |
+| 学习曲线 | 低 | 高 | 高 | 低–中 | 低 |
+| 最适合 | 教学、脚本、快速原生工具 | 系统 / 性能 | 系统 / 安全 | 服务 / 工具 | 数据 / 胶水 / 通用 |
+
+### 实测基准（仅供参考）
+
+环境：Windows x64（clang 23.1.7、rustc 1.100.1、Go 1.27.5、CPython 3.15.2），取 5 次运行中的最好成绩，含进程启动时间。`fib(n)` / `sum(n)` 从 stdin 读入 `n`，避免编译器常量折叠。
+
+| 基准 | Zero | C++ (clang -O2) | Rust (-O) | Go | Python |
+| --- | --- | --- | --- | --- | --- |
+| Hello 编译耗时 | ~0.18 s | ~0.17 s | ~0.23 s | ~0.16 s | ~0.21 s（pyc）|
+| Hello 产物大小 | ~192 KB | ~112 KB | ~128 KB | ~2.4 MB | 151 B pyc（+解释器）|
+| `sum(10_000_000)` | ~256 ms | ~133 ms | ~42 ms | ~46 ms | ~705 ms |
+| `fib(30)` | ~67 ms | ~42 ms | ~43 ms | ~48 ms | ~246 ms |
+
+Zero 是动态类型语言，算术走带 arena 分配器和小整数缓存的 boxed `ZVal` 运行时，因此速度落在 Python 与上面静态编译语言之间，在 `fib` 上已接近原生语言。
 
 设计取舍：
 

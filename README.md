@@ -208,17 +208,34 @@ refactor(import): split stdlib loader
 ## Comparison with other languages
 
 Zero is not trying to replace anything — it is a bridge between the ease of
-dynamic languages and the power of Rust.
+dynamic languages and the power of Rust / LLVM.
 
-| Aspect | Zero | Python | JavaScript | Rust | C |
+| Aspect | Zero | C++ (clang) | Rust | Go | Python |
 | --- | --- | --- | --- | --- | --- |
-| Typing | dynamic, optional annotations | dynamic | dynamic | static, strong | static, weak |
-| Execution | LLVM IR → native (Rust fallback) | interpreted | interpreted / JIT | compiled native | compiled native |
-| Memory safety | inherited from Rust (safe) | GC | GC | ownership / borrowing | manual |
-| Low-level access | `call_rust` / `call_sys` / `lowlevel` | `ctypes` / `cffi` | FFI / WASM | first-class | first-class |
-| Std library | `io` / `stream` / `math` (growing) |
-| Learning curve | low | low | low–medium | high | medium–high |
-| Best for | teaching, scripts, quick native tools | data / glue / general | web / UI | performance / systems | embedded / low-level |
+| Typing | dynamic, optional annotations | static, strong | static, strong | static, strong | dynamic |
+| Execution | LLVM IR → native (Rust fallback) | compiled (LLVM) | compiled (LLVM) | compiled native + GC | interpreted |
+| Memory | arena, no GC yet (Rust-safe lowlevel) | manual | ownership / borrowing | GC | GC |
+| Low-level access | `call_rust` / `call_sys` / `scope lowlevel` | first-class | `unsafe` / FFI | cgo / asm | `ctypes` / `cffi` |
+| Std library | `io` / `stream` / `math` / `network` / `server` / `win` (growing) | STL + ecosystem | std + crates | rich std | huge stdlib |
+| Learning curve | low | high | high | low–medium | low |
+| Best for | teaching, scripts, quick native tools | systems / performance | systems / safety | services / tooling | data / glue / general |
+
+### Indicative benchmarks
+
+Measured on Windows x64 (clang 23.1.7, rustc 1.100.1, Go 1.27.5, CPython 3.15.2),
+best of 5 runs, including process startup. `fib(n)` / `sum(n)` read `n` from
+stdin so compilers cannot constant-fold the result.
+
+| Benchmark | Zero | C++ (clang -O2) | Rust (-O) | Go | Python |
+| --- | --- | --- | --- | --- | --- |
+| Hello: compile time | ~0.18 s | ~0.17 s | ~0.23 s | ~0.16 s | ~0.21 s (pyc) |
+| Hello: artifact size | ~192 KB | ~112 KB | ~128 KB | ~2.4 MB | 151 B pyc (+ interpreter) |
+| `sum(10_000_000)` | ~256 ms | ~133 ms | ~42 ms | ~46 ms | ~705 ms |
+| `fib(30)` | ~67 ms | ~42 ms | ~43 ms | ~48 ms | ~246 ms |
+
+Zero is dynamically typed, so arithmetic goes through a boxed `ZVal` runtime
+(with an arena allocator and small-int cache); it lands between Python and
+the static compilers above, closer to the native languages on `fib`.
 
 Design trade-offs:
 
