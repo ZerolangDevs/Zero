@@ -20,6 +20,14 @@
 #include <unistd.h>
 #endif
 
+/* With LTO the runtime is linked into the generated module; force-inline the
+ * hot helpers so integer ops and truthiness become pure register code. */
+#ifdef ZERO_LTO
+#define ZERO_HOT __attribute__((always_inline))
+#else
+#define ZERO_HOT
+#endif
+
 #define ZV_NIL 0
 #define ZV_INT 1
 #define ZV_FLOAT 2
@@ -28,6 +36,9 @@
 
 typedef struct ZVal {
     int32_t tag;
+    /* Explicit padding keeps the union payload at byte offset 8 on every ABI
+     * (the LLVM backend reads the i64 payload with getelementptr +8). */
+    int32_t _pad;
     union {
         int64_t i;
         double f;
@@ -52,7 +63,7 @@ typedef struct ZvBlock {
 
 static ZvBlock *zv_block = NULL;
 
-static void *zv_malloc(size_t n) {
+ZERO_HOT static void *zv_malloc(size_t n) {
     const size_t align = sizeof(void *);
     n = (n + align - 1) & ~(align - 1);
     if (n == 0) n = align;
@@ -73,10 +84,10 @@ static void *zv_malloc(size_t n) {
     return p;
 }
 
-static ZVal *zv_new(int32_t tag) {
+ZERO_HOT static ZVal *zv_new(int32_t tag) {
     ZVal *v = (ZVal *)zv_malloc(sizeof(ZVal));
-    memset(v, 0, sizeof(ZVal));
     v->tag = tag;
+    v->u.i = 0;
     return v;
 }
 
@@ -110,30 +121,31 @@ static void zv_init_small_ints(void) {
     zv_small_ready = 1;
 }
 
-ZVal *zero_nil(void) {
-    static ZVal nil_v = {ZV_NIL};
+ZERO_HOT ZVal *zero_nil(void) {
+    static ZVal nil_v = {.tag = ZV_NIL};
     return &nil_v;
 }
 
-ZVal *zero_int(int64_t n) {
+ZERO_HOT ZVal *zero_int(int64_t n) {
     if (n >= ZV_SMALL_MIN && n <= ZV_SMALL_MAX) {
         zv_init_small_ints();
         return &zv_small_ints[n - ZV_SMALL_MIN];
     }
-    ZVal *v = zv_new(ZV_INT);
+    ZVal *v = (ZVal *)zv_malloc(sizeof(ZVal));
+    v->tag = ZV_INT;
     v->u.i = n;
     return v;
 }
 
-ZVal *zero_float(double f) {
+ZERO_HOT ZVal *zero_float(double f) {
     ZVal *v = zv_new(ZV_FLOAT);
     v->u.f = f;
     return v;
 }
 
-ZVal *zero_bool(int32_t b) {
-    static ZVal true_v = {ZV_BOOL, {.b = 1}};
-    static ZVal false_v = {ZV_BOOL, {.b = 0}};
+ZERO_HOT ZVal *zero_bool(int32_t b) {
+    static ZVal true_v = {.tag = ZV_BOOL, .u.b = 1};
+    static ZVal false_v = {.tag = ZV_BOOL, .u.b = 0};
     return b ? &true_v : &false_v;
 }
 
@@ -146,9 +158,9 @@ ZVal *zero_str(const char *p, int64_t n) {
 
 /* ---- inspection ---- */
 
-int32_t zero_tag(const ZVal *v) { return v ? v->tag : ZV_NIL; }
+ZERO_HOT int32_t zero_tag(const ZVal *v) { return v ? v->tag : ZV_NIL; }
 
-int32_t zero_truthy(const ZVal *v) {
+ZERO_HOT int32_t zero_truthy(const ZVal *v) {
     if (!v) return 0;
     switch (v->tag) {
         case ZV_INT: return v->u.i != 0;
@@ -159,11 +171,11 @@ int32_t zero_truthy(const ZVal *v) {
     }
 }
 
-int64_t zero_as_int(const ZVal *v) {
+ZERO_HOT int64_t zero_as_int(const ZVal *v) {
     return (v && v->tag == ZV_INT) ? v->u.i : 0;
 }
 
-int64_t zero_as_int_or(const ZVal *v, int64_t def) {
+ZERO_HOT int64_t zero_as_int_or(const ZVal *v, int64_t def) {
     return (v && v->tag == ZV_INT) ? v->u.i : def;
 }
 
@@ -228,7 +240,7 @@ static double zv_num(const ZVal *v) {
     return v->tag == ZV_FLOAT ? v->u.f : (double)v->u.i;
 }
 
-ZVal *zero_add(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_add(const ZVal *a, const ZVal *b) {
     if (!a || !b) return zero_nil();
     if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i + b->u.i);
     if (zv_is_num(a) && zv_is_num(b)) return zero_float(zv_num(a) + zv_num(b));
@@ -245,40 +257,40 @@ ZVal *zero_add(const ZVal *a, const ZVal *b) {
     return zero_nil();
 }
 
-ZVal *zero_sub(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_sub(const ZVal *a, const ZVal *b) {
     if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
     if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i - b->u.i);
     return zero_float(zv_num(a) - zv_num(b));
 }
 
-ZVal *zero_mul(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_mul(const ZVal *a, const ZVal *b) {
     if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
     if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i * b->u.i);
     return zero_float(zv_num(a) * zv_num(b));
 }
 
-ZVal *zero_div(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_div(const ZVal *a, const ZVal *b) {
     if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
     if (zv_num(b) == 0.0) return zero_nil();
     if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i / b->u.i);
     return zero_float(zv_num(a) / zv_num(b));
 }
 
-ZVal *zero_rem(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_rem(const ZVal *a, const ZVal *b) {
     if (!zv_is_num(a) || !zv_is_num(b)) return zero_nil();
     if (zv_num(b) == 0.0) return zero_nil();
     if (a->tag == ZV_INT && b->tag == ZV_INT) return zero_int(a->u.i % b->u.i);
     return zero_float(fmod(zv_num(a), zv_num(b)));
 }
 
-ZVal *zero_neg(const ZVal *a) {
+ZERO_HOT ZVal *zero_neg(const ZVal *a) {
     if (!a) return zero_nil();
     if (a->tag == ZV_INT) return zero_int(-a->u.i);
     if (a->tag == ZV_FLOAT) return zero_float(-a->u.f);
     return zero_nil();
 }
 
-ZVal *zero_not(const ZVal *a) { return zero_bool(!zero_truthy(a)); }
+ZERO_HOT ZVal *zero_not(const ZVal *a) { return zero_bool(!zero_truthy(a)); }
 
 /* ---- comparisons ---- */
 
@@ -299,8 +311,8 @@ static int zv_eq_raw(const ZVal *a, const ZVal *b) {
     }
 }
 
-ZVal *zero_eq(const ZVal *a, const ZVal *b) { return zero_bool(zv_eq_raw(a, b)); }
-ZVal *zero_ne(const ZVal *a, const ZVal *b) { return zero_bool(!zv_eq_raw(a, b)); }
+ZERO_HOT ZVal *zero_eq(const ZVal *a, const ZVal *b) { return zero_bool(zv_eq_raw(a, b)); }
+ZERO_HOT ZVal *zero_ne(const ZVal *a, const ZVal *b) { return zero_bool(!zv_eq_raw(a, b)); }
 
 /* Returns 1 when comparable (result in *out: -1/0/1), 0 otherwise. */
 static int zv_cmp(const ZVal *a, const ZVal *b, int *out) {
@@ -320,22 +332,22 @@ static int zv_cmp(const ZVal *a, const ZVal *b, int *out) {
     return 0;
 }
 
-ZVal *zero_lt(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_lt(const ZVal *a, const ZVal *b) {
     int c = 0;
     return zero_bool(zv_cmp(a, b, &c) && c < 0);
 }
 
-ZVal *zero_le(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_le(const ZVal *a, const ZVal *b) {
     int c = 0;
     return zero_bool(zv_cmp(a, b, &c) && c <= 0);
 }
 
-ZVal *zero_gt(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_gt(const ZVal *a, const ZVal *b) {
     int c = 0;
     return zero_bool(zv_cmp(a, b, &c) && c > 0);
 }
 
-ZVal *zero_ge(const ZVal *a, const ZVal *b) {
+ZERO_HOT ZVal *zero_ge(const ZVal *a, const ZVal *b) {
     int c = 0;
     return zero_bool(zv_cmp(a, b, &c) && c >= 0);
 }

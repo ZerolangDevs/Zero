@@ -18,7 +18,7 @@ func fib(n<int>) -> int: {
 
 // 字面量调用（应走快速路径）
 print("sumTo(10) = {}\n", sumTo(10))
-// 变量调用（应走 ZVal 路径）
+// 变量调用（运行时确认为 int 后同样走快速路径）
 x = 10
 print("sumTo(x) = {}\n", sumTo(x))
 print("fib(10) = {}\n", fib(10))

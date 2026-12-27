@@ -275,21 +275,42 @@ fn clang_target_args(cmd: &mut Command, target: Option<&str>) {
 }
 
 /// Compile an LLVM IR file to a native executable with `clang`, linking the
-/// C runtime. The compiled C runtime object is cached in the temp directory
-/// and reused across builds (keyed by runtime source + target + opt level).
-/// The compiler binary can be overridden with `ZERO_CLANG` or `CLANG`.
+/// C runtime. Prefers LTO (so LLVM can inline runtime helpers such as
+/// `zero_int` / `zero_bool` into generated code) and falls back to a plain
+/// link when the toolchain cannot do LTO. The compiler binary can be
+/// overridden with `ZERO_CLANG` or `CLANG`.
 fn build_with_clang(
     ll_path: &Path,
     exe_path: &Path,
     opt: u8,
     target: Option<&str>,
 ) -> Result<(), String> {
+    // -o1 is the fast-build tier: skip LTO entirely.
+    if opt <= 1 {
+        return link_llvm(ll_path, exe_path, opt, target, false);
+    }
+    match link_llvm(ll_path, exe_path, opt, target, true) {
+        Ok(()) => Ok(()),
+        Err(lto_err) => link_llvm(ll_path, exe_path, opt, target, false)
+            .map_err(|e| format!("{e} (LTO attempt: {lto_err})")),
+    }
+}
+
+/// Compile the cached C runtime object (with or without LTO) and link the
+/// LLVM module against it.
+fn link_llvm(
+    ll_path: &Path,
+    exe_path: &Path,
+    opt: u8,
+    target: Option<&str>,
+    lto: bool,
+) -> Result<(), String> {
     let clang = std::env::var("ZERO_CLANG")
         .or_else(|_| std::env::var("CLANG"))
         .unwrap_or_else(|_| "clang".to_string());
     let opt_flag = clang_opt_flag(opt);
 
-    // 1) Runtime object (cached per runtime source / target / opt / clang).
+    // 1) Runtime object: cached per runtime source / target / opt / clang / LTO.
     let cache_dir = std::env::temp_dir().join("zero-llvm-cache");
     std::fs::create_dir_all(&cache_dir)
         .map_err(|e| format!("cannot create '{}': {e}", cache_dir.display()))?;
@@ -298,6 +319,7 @@ fn build_with_clang(
         target.unwrap_or("host").as_bytes(),
         opt_flag.as_bytes(),
         clang.as_bytes(),
+        if lto { b"lto" } else { b"no-lto" },
     ]);
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
     let rt_obj = cache_dir.join(format!("runtime-{key:016x}.{obj_ext}"));
@@ -313,18 +335,23 @@ fn build_with_clang(
             .map_err(|e| format!("cannot write runtime: {e}"))?;
         let mut cc = Command::new(&clang);
         clang_target_args(&mut cc, target);
-        cc.arg(opt_flag)
-            .arg("-c")
-            .arg(&rt_src)
-            .arg("-o")
-            .arg(&rt_tmp);
-        let status = cc
-            .status()
+        cc.arg(opt_flag);
+        if lto {
+            cc.arg("-flto").arg("-DZERO_LTO");
+        }
+        cc.arg("-c").arg(&rt_src).arg("-o").arg(&rt_tmp);
+        let output = cc
+            .output()
             .map_err(|e| format!("cannot run '{clang}': {e}"))?;
         let _ = std::fs::remove_file(&rt_src);
-        if !status.success() {
+        if !output.status.success() {
             let _ = std::fs::remove_file(&rt_tmp);
-            return Err(format!("clang failed to compile the C runtime ({status})"));
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "clang failed to compile the C runtime ({}): {}",
+                output.status,
+                detail.trim()
+            ));
         }
         // Rename into place; tolerate another `zero` process winning the race.
         if std::fs::rename(&rt_tmp, &rt_obj).is_err() && !rt_obj.is_file() {
@@ -336,21 +363,28 @@ fn build_with_clang(
     // 2) Compile the LLVM module and link it with the runtime object.
     let mut cmd = Command::new(&clang);
     clang_target_args(&mut cmd, target);
-    cmd.arg(opt_flag)
-        .arg("-Wno-override-module")
+    cmd.arg(opt_flag);
+    if lto {
+        cmd.arg("-flto").arg("-fuse-ld=lld");
+    }
+    cmd.arg("-Wno-override-module")
         .arg(ll_path)
         .arg(&rt_obj)
         .arg("-o")
         .arg(exe_path);
     #[cfg(not(windows))]
     cmd.arg("-lm");
-    let status = cmd
-        .status()
+    let output = cmd
+        .output()
         .map_err(|e| format!("cannot run '{clang}': {e}"))?;
-    if status.success() {
+    if output.status.success() {
         Ok(())
     } else {
-        Err(format!("clang exited with {status}"))
+        Err(format!(
+            "clang exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 }
 
