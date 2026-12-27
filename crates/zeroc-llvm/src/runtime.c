@@ -3,6 +3,9 @@
  * Semantics mirror `crates/zeroc-codegen/src/runtime.rs` and std/lowlevel_*.rs.
  */
 #define _CRT_SECURE_NO_WARNINGS
+#if !defined(_WIN32)
+#define _DEFAULT_SOURCE
+#endif
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -13,6 +16,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #define ZV_NIL 0
