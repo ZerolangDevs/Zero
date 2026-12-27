@@ -8,7 +8,7 @@ version = "0.1.0"
 
 [[package]]
 name = "zeroc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-diag",
  "zeroc-driver",
@@ -19,14 +19,14 @@ dependencies = [
 
 [[package]]
 name = "zeroc-ast"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-diag",
 ]
 
 [[package]]
 name = "zeroc-codegen"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
@@ -37,11 +37,11 @@ dependencies = [
 
 [[package]]
 name = "zeroc-diag"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "zeroc-driver"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-codegen",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "zeroc-fmt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "zeroc-import"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
@@ -73,14 +73,14 @@ dependencies = [
 
 [[package]]
 name = "zeroc-lexer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-diag",
 ]
 
 [[package]]
 name = "zeroc-llvm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "zeroc-parser"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "zeroc-scope"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",

@@ -5,7 +5,7 @@ func greetUser(name<string>): {
     print("Hello, {}!\n", name)
 }
 
-version = "0.3"
+version = "0.4"
 greetUser("Zero")
 print("Zero v{}\n", version)
 print("1 + 2 * 3 = {}\n", 1 + 2 * 3)
