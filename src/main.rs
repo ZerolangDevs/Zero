@@ -24,10 +24,20 @@ fn main() -> ExitCode {
 
 fn run(c: cli::Cli) -> ExitCode {
     match c.mode {
-        cli::Mode::Native => build::build_native(&c.input, c.output.as_deref(), c.opt_level),
+        cli::Mode::Native => build::build_native(
+            &c.input,
+            c.output.as_deref(),
+            c.opt_level,
+            c.target.as_deref(),
+        ),
         cli::Mode::Rust => build::emit_rust(&c.input, c.output.as_deref()),
-        cli::Mode::Llvm => build::emit_llvm(&c.input, c.output.as_deref()),
-        cli::Mode::Wasm => build::build_wasm(&c.input, c.output.as_deref(), c.opt_level),
+        cli::Mode::Llvm => build::emit_llvm(&c.input, c.output.as_deref(), c.target.as_deref()),
+        cli::Mode::Wasm => build::build_wasm(
+            &c.input,
+            c.output.as_deref(),
+            c.opt_level,
+            c.target.as_deref(),
+        ),
         cli::Mode::Errors => commands::run_errors(&c.input),
         cli::Mode::Fmt => commands::run_fmt(&c.input, c.output.as_deref()),
     }

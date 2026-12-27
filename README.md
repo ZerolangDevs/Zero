@@ -261,6 +261,14 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
   (stdout if no `-o`); errors for programs that need the Rust backend.
 - `zero <input.zero> -rust [-o out.rs]` — only generate Rust source
   (stdout if no `-o`) with the Rust backend.
+- `zero <input.zero> --target <triple>` — cross-compile for another platform
+  (default: host). Examples:
+  - `--target x86_64-unknown-linux-musl` — static Linux x86_64 ELF (install
+    the Rust target first: `rustup target add x86_64-unknown-linux-musl`);
+  - `--target wasm32-unknown-unknown` — same as `-wasm`.
+  The LLVM backend passes `--target=<triple>` to `clang` (set `ZERO_SYSROOT`
+  to a cross C sysroot); when no cross sysroot is available it falls back to
+  the Rust backend (`rustc --target <triple>` with the bundled `rust-lld`).
 - `zero <input.zero> -wasm [-o out.wasm]` — generate Rust, compile it to
   WebAssembly, and emit an `<out>.js` runtime glue (`rustup target add
   wasm32-unknown-unknown` may be needed). The glue bridges `print` to the
@@ -287,6 +295,10 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
   blocks, precedence-safe parentheses, `+=`/`-=`/`*=` restored). Writes to
   stdout, or to `-o <output>`. `//` comments are not preserved by the
   formatter.
+- Performance: the LLVM C runtime object is compiled once and cached in
+  `%TEMP%/zero-llvm-cache/` (reused across builds); the C runtime uses a
+  bump arena allocator and caches small integers (-128..1023), booleans and
+  nil.
 - If the default linker is missing (e.g. no MSVC `link.exe`), it retries
   with the bundled `rust-lld`.
 - Windows note: this repo's `.cargo/config.toml` uses Rust's bundled

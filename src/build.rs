@@ -11,6 +11,14 @@ use zeroc_llvm as llvm;
 
 use crate::commands::render_error;
 
+/// Selected target triple: explicit `--target`, or the host triple.
+fn effective_target<'a>(target: Option<&'a str>) -> &'a str {
+    match target {
+        Some(t) => t,
+        None => driver::host_target(),
+    }
+}
+
 fn analyze_or_fail(input: &Path) -> Result<driver::Analysis, ExitCode> {
     driver::analyze(input).map_err(|err| {
         eprintln!("{}", render_error(&err));
@@ -54,7 +62,7 @@ pub fn emit_rust(input: &Path, output: Option<&Path>) -> ExitCode {
 }
 
 /// `-llvm`: emit LLVM IR only (stdout, or `-o` file).
-pub fn emit_llvm(input: &Path, output: Option<&Path>) -> ExitCode {
+pub fn emit_llvm(input: &Path, output: Option<&Path>, target: Option<&str>) -> ExitCode {
     let analysis = match analyze_or_fail(input) {
         Ok(a) => a,
         Err(code) => return code,
@@ -67,7 +75,8 @@ pub fn emit_llvm(input: &Path, output: Option<&Path>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let module = match driver::emit_llvm(&analysis) {
+    let eff_target = effective_target(target);
+    let module = match driver::emit_llvm_for(&analysis, Some(eff_target)) {
         Ok(m) => m,
         Err(unsupported) => {
             eprintln!("error: LLVM backend cannot compile this program: {unsupported}");
@@ -93,16 +102,29 @@ pub fn emit_llvm(input: &Path, output: Option<&Path>) -> ExitCode {
 /// Default mode: build a native executable. The LLVM backend is tried
 /// first; if the program uses Rust-only features (or clang is unavailable),
 /// the Rust backend is used as a fallback.
-pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
+pub fn build_native(
+    input: &Path,
+    output: Option<&Path>,
+    opt: u8,
+    target: Option<&str>,
+) -> ExitCode {
+    // `--target wasm32-*` routes to the WebAssembly pipeline.
+    if let Some(t) = target {
+        if t.starts_with("wasm32") {
+            return build_wasm(input, output, opt, Some(t));
+        }
+    }
     let analysis = match analyze_or_fail(input) {
         Ok(a) => a,
         Err(code) => return code,
     };
+    let host = driver::host_target();
+    let eff_target = target.unwrap_or(host);
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let exe_path = match output {
         Some(p) => p.to_path_buf(),
         None => {
-            let ext = exe_suffix();
+            let ext = exe_suffix_for(eff_target);
             PathBuf::from(if ext.is_empty() {
                 stem.to_string()
             } else {
@@ -120,7 +142,7 @@ pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
             eprintln!("note: using Rust backend ({reason})");
         }
     } else {
-        match driver::emit_llvm(&analysis) {
+        match driver::emit_llvm_for(&analysis, Some(eff_target)) {
             Ok(module) => {
                 let ll_path = PathBuf::from(format!("{stem}.ll"));
                 if let Err(e) = std::fs::write(&ll_path, &module.ir) {
@@ -128,7 +150,7 @@ pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 println!("✓ generated {}", ll_path.display());
-                match build_with_clang(&ll_path, &exe_path, opt) {
+                match build_with_clang(&ll_path, &exe_path, opt, Some(eff_target)) {
                     Ok(()) => {
                         println!("✓ built {}", exe_path.display());
                         return ExitCode::SUCCESS;
@@ -172,9 +194,9 @@ pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
                 "{ version = \"=2.10.1\", default-features = false, features = [\"tls\", \"gzip\"] }",
             ));
         }
-        build_with_cargo(&rust_path, &exe_path, opt, &deps)
+        build_with_cargo(&rust_path, &exe_path, opt, &deps, target)
     } else {
-        build_with_rustc(&rust_path, &exe_path, opt)
+        build_with_rustc(&rust_path, &exe_path, opt, target)
     };
     match result {
         Ok(()) => {
@@ -188,53 +210,158 @@ pub fn build_native(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
     }
 }
 
-/// Compile an LLVM IR file to a native executable with `clang`, linking the
-/// embedded C runtime. The compiler binary can be overridden with
-/// `ZERO_CLANG` or `CLANG`.
-fn build_with_clang(ll_path: &Path, exe_path: &Path, opt: u8) -> Result<(), String> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("zero-llvm-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create '{}': {e}", tmp.display()))?;
-    let rt_path = tmp.join("runtime.c");
-    std::fs::write(&rt_path, llvm::RUNTIME_C).map_err(|e| format!("cannot write runtime: {e}"))?;
+/// Optimization flag for clang.
+fn clang_opt_flag(opt: u8) -> &'static str {
+    match opt {
+        1 => "-O0",
+        3 => "-O3",
+        _ => "-O2",
+    }
+}
 
+/// FNV-1a 64-bit hash used to key the cached runtime object.
+fn fnv1a(parts: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &b in *part {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// Locate the `rust-lld` linker bundled with the active Rust toolchain.
+fn find_rust_lld() -> Option<PathBuf> {
+    let out = Command::new("rustc")
+        .arg("--print")
+        .arg("sysroot")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let host = driver::host_target();
+    let name = if cfg!(windows) {
+        "rust-lld.exe"
+    } else {
+        "rust-lld"
+    };
+    let p = PathBuf::from(sysroot)
+        .join("lib")
+        .join("rustlib")
+        .join(host)
+        .join("bin")
+        .join(name);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// Add cross-target flags (`--target`, optional `ZERO_SYSROOT`) to a clang
+/// command.
+fn clang_target_args(cmd: &mut Command, target: Option<&str>) {
+    if let Some(t) = target {
+        cmd.arg(format!("--target={t}"));
+    }
+    if let Ok(sysroot) = std::env::var("ZERO_SYSROOT") {
+        if !sysroot.is_empty() {
+            cmd.arg(format!("--sysroot={sysroot}"));
+        }
+    }
+}
+
+/// Compile an LLVM IR file to a native executable with `clang`, linking the
+/// C runtime. The compiled C runtime object is cached in the temp directory
+/// and reused across builds (keyed by runtime source + target + opt level).
+/// The compiler binary can be overridden with `ZERO_CLANG` or `CLANG`.
+fn build_with_clang(
+    ll_path: &Path,
+    exe_path: &Path,
+    opt: u8,
+    target: Option<&str>,
+) -> Result<(), String> {
     let clang = std::env::var("ZERO_CLANG")
         .or_else(|_| std::env::var("CLANG"))
         .unwrap_or_else(|_| "clang".to_string());
-    let mut cmd = Command::new(&clang);
-    match opt {
-        1 => {
-            cmd.arg("-O0");
+    let opt_flag = clang_opt_flag(opt);
+
+    // 1) Runtime object (cached per runtime source / target / opt / clang).
+    let cache_dir = std::env::temp_dir().join("zero-llvm-cache");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("cannot create '{}': {e}", cache_dir.display()))?;
+    let key = fnv1a(&[
+        llvm::RUNTIME_C.as_bytes(),
+        target.unwrap_or("host").as_bytes(),
+        opt_flag.as_bytes(),
+        clang.as_bytes(),
+    ]);
+    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let rt_obj = cache_dir.join(format!("runtime-{key:016x}.{obj_ext}"));
+    if !rt_obj.is_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stamp = format!("{}-{nanos}", std::process::id());
+        let rt_src = cache_dir.join(format!("runtime-{stamp}.c"));
+        let rt_tmp = cache_dir.join(format!("runtime-{stamp}.{obj_ext}"));
+        std::fs::write(&rt_src, llvm::RUNTIME_C)
+            .map_err(|e| format!("cannot write runtime: {e}"))?;
+        let mut cc = Command::new(&clang);
+        clang_target_args(&mut cc, target);
+        cc.arg(opt_flag)
+            .arg("-c")
+            .arg(&rt_src)
+            .arg("-o")
+            .arg(&rt_tmp);
+        let status = cc
+            .status()
+            .map_err(|e| format!("cannot run '{clang}': {e}"))?;
+        let _ = std::fs::remove_file(&rt_src);
+        if !status.success() {
+            let _ = std::fs::remove_file(&rt_tmp);
+            return Err(format!("clang failed to compile the C runtime ({status})"));
         }
-        3 => {
-            cmd.arg("-O3");
-        }
-        _ => {
-            cmd.arg("-O2");
+        // Rename into place; tolerate another `zero` process winning the race.
+        if std::fs::rename(&rt_tmp, &rt_obj).is_err() && !rt_obj.is_file() {
+            let _ = std::fs::remove_file(&rt_tmp);
+            return Err("cannot store cached runtime object".to_string());
         }
     }
-    cmd.arg("-Wno-override-module")
+
+    // 2) Compile the LLVM module and link it with the runtime object.
+    let mut cmd = Command::new(&clang);
+    clang_target_args(&mut cmd, target);
+    cmd.arg(opt_flag)
+        .arg("-Wno-override-module")
         .arg(ll_path)
-        .arg(&rt_path)
+        .arg(&rt_obj)
         .arg("-o")
         .arg(exe_path);
     #[cfg(not(windows))]
     cmd.arg("-lm");
-    let status = cmd.status();
-    let _ = std::fs::remove_dir_all(&tmp);
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("clang exited with {s}")),
-        Err(e) => Err(format!("cannot run '{clang}': {e}")),
+    let status = cmd
+        .status()
+        .map_err(|e| format!("cannot run '{clang}': {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("clang exited with {status}"))
     }
 }
 
 /// `-wasm`: generate Rust, compile it to WebAssembly, and emit the
 /// `<stem>.js` runtime glue (console + net HTTP bridge).
-pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
+pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8, target: Option<&str>) -> ExitCode {
+    let wasm_target = target.unwrap_or("wasm32-unknown-unknown");
+    if !wasm_target.starts_with("wasm32") {
+        eprintln!("error: -wasm / --target expects a wasm32 target, got '{wasm_target}'");
+        return ExitCode::FAILURE;
+    }
     let analysis = match analyze_or_fail(input) {
         Ok(a) => a,
         Err(code) => return code,
@@ -257,9 +384,7 @@ pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
         None => PathBuf::from(format!("{stem}.wasm")),
     };
     let mut cmd = Command::new("rustc");
-    cmd.arg(&rust_path)
-        .arg("--target")
-        .arg("wasm32-unknown-unknown");
+    cmd.arg(&rust_path).arg("--target").arg(wasm_target);
     cmd.args(rustc_opt_flags(opt));
     cmd.arg("-o").arg(&wasm_path);
     let status = cmd
@@ -269,13 +394,13 @@ pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8) -> ExitCode {
     match status {
         Ok(true) => {
             println!("✓ built {}", wasm_path.display());
-            emit_wasm_glue(&wasm_path);
+            if wasm_target == "wasm32-unknown-unknown" {
+                emit_wasm_glue(&wasm_path);
+            }
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!(
-                "error: wasm build failed (hint: `rustup target add wasm32-unknown-unknown`)"
-            );
+            eprintln!("error: wasm build failed (hint: `rustup target add {wasm_target}`)");
             ExitCode::FAILURE
         }
     }
@@ -317,6 +442,7 @@ fn build_with_cargo(
     exe_path: &Path,
     opt: u8,
     deps: &[(&str, &str)],
+    target: Option<&str>,
 ) -> Result<(), String> {
     let stem = rust_path
         .file_stem()
@@ -365,44 +491,81 @@ fn build_with_cargo(
             cmd.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3");
         }
     }
+    if let Some(t) = target {
+        cmd.arg("--target").arg(t);
+    }
     let status = cmd.status().map_err(|e| format!("cannot run cargo: {e}"))?;
     if !status.success() {
         return Err(format!("cargo failed to build '{}'", rust_path.display()));
     }
 
-    let bin = if exe_suffix().is_empty() {
+    let suffix = exe_suffix_for(effective_target(target));
+    let bin = if suffix.is_empty() {
         format!("{stem}_app")
     } else {
-        format!("{stem}_app.{}", exe_suffix())
+        format!("{stem}_app.{suffix}")
     };
-    let exe = parent.join(".zeroc_target").join(profile).join(&bin);
+    let exe = match target {
+        Some(t) => parent
+            .join(".zeroc_target")
+            .join(t)
+            .join(profile)
+            .join(&bin),
+        None => parent.join(".zeroc_target").join(profile).join(&bin),
+    };
     std::fs::copy(&exe, exe_path).map_err(|e| format!("cannot copy built exe: {e}"))?;
     Ok(())
 }
 
 /// Compile a generated `.rs` file with `rustc`. The first attempt uses the
-/// default linker; if that fails (e.g. no MSVC `link.exe`), it retries with
-/// the `rust-lld` linker bundled with the Rust toolchain.
-fn build_with_rustc(rust_path: &Path, exe_path: &Path, opt: u8) -> Result<(), String> {
-    let run = |use_lld: bool| -> Result<bool, String> {
-        let mut cmd = Command::new("rustc");
-        cmd.arg(rust_path).arg("-o").arg(exe_path);
-        cmd.args(rustc_opt_flags(opt));
-        if use_lld {
-            cmd.args(["-C", "linker=rust-lld"]);
-        }
-        let status = cmd.status().map_err(|e| format!("cannot run rustc: {e}"))?;
-        Ok(status.success())
-    };
-
-    if run(false)? {
+/// default linker; if that fails (e.g. no MSVC `link.exe` or a cross target),
+/// it retries with the `rust-lld` linker bundled with the Rust toolchain
+/// (and `link-self-contained=yes` for cross targets such as musl).
+fn build_with_rustc(
+    rust_path: &Path,
+    exe_path: &Path,
+    opt: u8,
+    target: Option<&str>,
+) -> Result<(), String> {
+    if run_rustc(rust_path, exe_path, opt, target, None, false)? {
         return Ok(());
     }
     eprintln!("note: rustc failed with the default linker, retrying with the bundled rust-lld...");
-    if run(true)? {
-        return Ok(());
+    if let Some(lld) = find_rust_lld() {
+        let lld = lld.display().to_string();
+        if run_rustc(rust_path, exe_path, opt, target, Some(&lld), false)? {
+            return Ok(());
+        }
+        if run_rustc(rust_path, exe_path, opt, target, Some(&lld), true)? {
+            return Ok(());
+        }
     }
     Err(format!("rustc failed to build '{}'", rust_path.display()))
+}
+
+/// Run `rustc` once with the given linker options.
+fn run_rustc(
+    rust_path: &Path,
+    exe_path: &Path,
+    opt: u8,
+    target: Option<&str>,
+    linker: Option<&str>,
+    self_contained: bool,
+) -> Result<bool, String> {
+    let mut cmd = Command::new("rustc");
+    cmd.arg(rust_path).arg("-o").arg(exe_path);
+    if let Some(t) = target {
+        cmd.arg("--target").arg(t);
+    }
+    cmd.args(rustc_opt_flags(opt));
+    if let Some(l) = linker {
+        cmd.arg("-C").arg(format!("linker={l}"));
+    }
+    if self_contained {
+        cmd.arg("-C").arg("link-self-contained=yes");
+    }
+    let status = cmd.status().map_err(|e| format!("cannot run rustc: {e}"))?;
+    Ok(status.success())
 }
 
 /// rustc 优化参数：1 = 无，2 = 高性价比（默认），3 = 完全（LTO）。
@@ -423,9 +586,9 @@ fn rustc_opt_flags(opt: u8) -> Vec<&'static str> {
     }
 }
 
-/// Executable suffix for the current platform ("" on Unix).
-fn exe_suffix() -> &'static str {
-    if cfg!(windows) {
+/// Executable suffix for a target triple (`"exe"` for Windows targets).
+fn exe_suffix_for(target: &str) -> &'static str {
+    if target.contains("windows") {
         "exe"
     } else {
         ""

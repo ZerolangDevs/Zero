@@ -7,7 +7,8 @@ Zero compiler (zero)
 Compiles Zero source code to native executables, Rust source, LLVM IR, or WebAssembly.
 
 USAGE:
-    zero <input.zero> [-rust | -llvm | -wasm | -errors | fmt] [-o1 | -o2 | -o3] [-o <output>]
+    zero <input.zero> [-rust | -llvm | -wasm | -errors | fmt] [-o1 | -o2 | -o3]
+                      [--target <triple>] [-o <output>]
 
 MODES:
     (default)   Build a native executable (LLVM backend, Rust fallback)
@@ -22,6 +23,8 @@ OPTIONS:
     -o2           High value optimization (default)
     -o3           Full optimization (LTO; slower build, smallest & fastest)
     -o <output>   Output path: executable (default), .rs (-rust), .ll (-llvm), .wasm (-wasm)
+    --target <triple>  Cross-compile target triple, e.g. x86_64-unknown-linux-musl,
+                  aarch64-unknown-linux-gnu, wasm32-unknown-unknown
     -h, --help    Show this help
 
 EXAMPLES:
@@ -54,6 +57,8 @@ pub struct Cli {
     pub output: Option<PathBuf>,
     pub mode: Mode,
     pub opt_level: u8,
+    /// Cross-compilation target triple (default: host).
+    pub target: Option<String>,
 }
 
 /// Result of parsing arguments.
@@ -72,6 +77,7 @@ pub fn parse(args: &[String]) -> Result<ParseOutcome, String> {
     let mut mode: Option<Mode> = None;
     // 优化档位：1 = 无，2 = 高性价比（默认），3 = 完全优化。
     let mut opt_level: u8 = 2;
+    let mut target: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -83,6 +89,13 @@ pub fn parse(args: &[String]) -> Result<ParseOutcome, String> {
             "-o1" => opt_level = 1,
             "-o2" => opt_level = 2,
             "-o3" => opt_level = 3,
+            "--target" => {
+                i += 1;
+                match args.get(i) {
+                    Some(t) => target = Some(t.clone()),
+                    None => return Err("missing triple after '--target'".to_string()),
+                }
+            }
             "-o" => {
                 i += 1;
                 match args.get(i) {
@@ -102,6 +115,7 @@ pub fn parse(args: &[String]) -> Result<ParseOutcome, String> {
         output,
         mode: mode.unwrap_or(Mode::Native),
         opt_level,
+        target,
     }))
 }
 
