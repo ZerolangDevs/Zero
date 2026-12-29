@@ -163,6 +163,22 @@ catch e:
     print("caught: {}\n", e)
 ```
 
+## Self-hosting
+
+The first self-hosted compiler milestone lives in [`bootstrap/compiler.zero`](bootstrap/compiler.zero) —
+a complete compiler subset written in Zero itself (byte-level lexer, indentation-aware parser, and
+textual LLVM IR emitter in a single file).
+
+The Rust-hosted `zero` compiler builds stage 1; stage 1 compiles its own source into stage-2 IR,
+clang builds stage 2, and stage 2 compiles the same source again. Stage-2 and stage-3 IR are
+byte-identical (`stage2.ll == stage3.ll`), which is the classic bootstrap fixpoint.
+
+- Runtime builtins for the bootstrap compiler: `import boot` (dynamic lists, string builders,
+  file I/O, `argv`, UTF-8 helpers) mapped to `runtime.c`.
+- Sample compiled by the self-hosted compiler: [`bootstrap/examples/hello.zero`](bootstrap/examples/hello.zero).
+- Full guide, supported subset, commands, and roadmap: [`bootstrap/README.md`](bootstrap/README.md).
+- Automated check: `cargo test -p zeroc-llvm --test selfhost`.
+
 ## Contributing
 
 All contributions are welcome. Please follow these conventions.
@@ -361,12 +377,19 @@ std/
   network.zh         network library in Zero: connect / send / recv / close
   lowlevel_server.rs  low-level Flask-style HTTP server in raw Rust (std::net)
 examples/            runnable examples (hello_zero, func_typed, control_demo, ...)
+bootstrap/           self-hosting milestone
+  compiler.zero      bootstrap compiler subset written in Zero
+  examples/          programs compiled by the self-hosted compiler
+  README.md          bootstrapping guide, supported subset, roadmap
 ```
 
 ## Roadmap
 
-A module system, incremental compilation, and editor tooling. Nothing here is
-scheduled — it is a list of ideas, and contributions are welcome.
+- Self-hosting: grow `bootstrap/compiler.zero` toward feature parity (top-level entry,
+  `else_if`, `each`, `switch`, `try` / `catch`, floats, header loading, diagnostics) and
+  eventually replace the Rust-hosted compiler for normal builds.
+- A module system, incremental compilation, and editor tooling. Nothing here is
+  scheduled — it is a list of ideas, and contributions are welcome.
 
 ## License
 

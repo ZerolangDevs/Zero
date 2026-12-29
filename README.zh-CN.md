@@ -99,6 +99,20 @@ catch e:
     print("caught: {}\n", e)
 ```
 
+## 自举
+
+第一个自举里程碑位于 [`bootstrap/compiler.zero`](bootstrap/compiler.zero)——一个完全用 Zero 编写的编译器子集：
+单文件内实现字节级词法分析、缩进敏感语法分析和文本 LLVM IR 发射。
+
+Rust 实现的 `zero` 编译器先构建出 stage 1；stage 1 编译自身源码得到 stage-2 IR，再由 `clang` 编译出
+stage 2；stage 2 再编译同一份源码，得到的 stage-3 IR 与 stage-2 逐字节一致（`stage2.ll == stage3.ll`），
+即经典的自举不动点。
+
+- 自举运行时内建：`import boot`（动态列表、字符串构建器、文件 I/O、`argv`、UTF-8 辅助），由 `runtime.c` 实现。
+- 自举编译器编译的示例：[`bootstrap/examples/hello.zero`](bootstrap/examples/hello.zero)。
+- 完整说明、当前支持子集、运行命令与路线图：[`bootstrap/README.md`](bootstrap/README.md)。
+- 自动验证：`cargo test -p zeroc-llvm --test selfhost`。
+
 ## 贡献规范
 
 欢迎一切贡献，请遵守以下约定。
@@ -230,11 +244,17 @@ std/
   network.zh         网络库（Zero 实现）：connect / send / recv / close
   lowlevel_server.rs  底层 Zero 风格 HTTP 服务器（纯 std::net）
 examples/            可运行示例（hello_zero、func_typed、control_demo……）
+bootstrap/           自举里程碑
+  compiler.zero      用 Zero 编写的自举编译器子集
+  examples/          由自举编译器编译的示例
+  README.md          自举指南、支持子集、路线图
 ```
 
 ## 路线图
 
-模块系统、增量编译、编辑器工具链。以上都还没有排期——它们只是一些想法清单，欢迎贡献。
+- 自举：让 `bootstrap/compiler.zero` 逐步补齐完整语言特性（顶层语句入口、`else_if`、`each`、`switch`、
+  `try` / `catch`、浮点数、头文件加载、诊断），最终替换 Rust 实现的编译器用于日常构建。
+- 模块系统、增量编译、编辑器工具链。以上都还没有排期——它们只是一些想法清单，欢迎贡献。
 
 ## 许可证
 

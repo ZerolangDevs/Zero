@@ -1,0 +1,10 @@
+// bootstrap/examples/hello.zero —— 可由自举编译器编译的示例
+import io
+import control
+
+func main(): {
+    sum = 0
+    for i in 0..10:
+        sum = sum + i
+    print("Hello, Zero! sum={}\n", sum)
+}
