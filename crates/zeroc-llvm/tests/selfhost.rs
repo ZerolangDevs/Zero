@@ -29,8 +29,9 @@ fn compile_ir(ll: &Path, runtime: &Path, exe: &Path) {
     );
 }
 
-fn run_compiler(compiler: &Path, input: &Path, output: &Path) {
+fn run_compiler(compiler: &Path, input: &Path, output: &Path, zero_std: &Path) {
     let out = Command::new(compiler)
+        .env("ZERO_STD", zero_std)
         .arg(input)
         .arg(output)
         .output()
@@ -81,13 +82,13 @@ fn bootstrap_compiler_reaches_fixpoint() {
     compile_ir(&stage1_ll, &runtime, &stage1);
 
     let stage2_ll = dir.join("stage2.ll");
-    run_compiler(&stage1, &compiler_src, &stage2_ll);
+    run_compiler(&stage1, &compiler_src, &stage2_ll, &root.join("std"));
     let stage2_ir = std::fs::read_to_string(&stage2_ll).expect("read stage2 IR");
     let stage2 = dir.join(format!("stage2{suffix}"));
     compile_ir(&stage2_ll, &runtime, &stage2);
 
     let stage3_ll = dir.join("stage3.ll");
-    run_compiler(&stage2, &compiler_src, &stage3_ll);
+    run_compiler(&stage2, &compiler_src, &stage3_ll, &root.join("std"));
     let stage3_ir = std::fs::read_to_string(&stage3_ll).expect("read stage3 IR");
     assert_eq!(
         stage2_ir, stage3_ir,
@@ -97,7 +98,7 @@ fn bootstrap_compiler_reaches_fixpoint() {
     // Also compile and run the bundled sample with the self-hosted compiler.
     let sample_src = root.join("bootstrap").join("examples").join("hello.zero");
     let sample_ll = dir.join("hello.ll");
-    run_compiler(&stage2, &sample_src, &sample_ll);
+    run_compiler(&stage2, &sample_src, &sample_ll, &root.join("std"));
     let sample_exe = dir.join(format!("hello{suffix}"));
     compile_ir(&sample_ll, &runtime, &sample_exe);
     let out = Command::new(&sample_exe)
@@ -113,6 +114,66 @@ fn bootstrap_compiler_reaches_fixpoint() {
         .trim()
         .to_string();
     assert_eq!(stdout, "Hello, Zero! sum=45");
+
+    // Compile and run the feature tour (std headers, ranges, each, switch,
+    // else_if, floats, const, pathJoin) with the self-hosted compiler.
+    let tour_src = root.join("bootstrap").join("examples").join("tour.zero");
+    let tour_ll = dir.join("tour.ll");
+    run_compiler(&stage2, &tour_src, &tour_ll, &root.join("std"));
+    let tour_exe = dir.join(format!("tour{suffix}"));
+    compile_ir(&tour_ll, &runtime, &tour_exe);
+    let out = Command::new(&tour_exe).output().expect("run tour sample");
+    assert!(
+        out.status.success(),
+        "tour sample failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(stdout, format!("30 neg 7 6 OK a{sep}b 99"));
+
+    // Relative .zh header loading.
+    std::fs::write(
+        dir.join("helper.zh"),
+        "func triple(x): {\n    return x * 3\n}\n",
+    )
+    .unwrap();
+    let use_src = dir.join("use_helper.zero");
+    std::fs::write(
+        &use_src,
+        "import io\nimport helper\nprint(\"{}\\n\", triple(7))\n",
+    )
+    .unwrap();
+    let use_ll = dir.join("use_helper.ll");
+    run_compiler(&stage2, &use_src, &use_ll, &root.join("std"));
+    let use_exe = dir.join(format!("use_helper{suffix}"));
+    compile_ir(&use_ll, &runtime, &use_exe);
+    let out = Command::new(&use_exe).output().expect("run helper program");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+    assert_eq!(stdout, "21");
+
+    // Const reassignment must be rejected at compile time.
+    let bad_src = dir.join("bad_const.zero");
+    std::fs::write(&bad_src, "x = 1<const>\nx = 2\n").unwrap();
+    let bad = Command::new(&stage2)
+        .env("ZERO_STD", root.join("std"))
+        .arg(&bad_src)
+        .arg(dir.join("bad_const.ll"))
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "const reassignment must fail");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("const"),
+        "expected const diagnostic, got: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

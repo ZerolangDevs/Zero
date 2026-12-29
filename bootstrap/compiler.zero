@@ -1,10 +1,10 @@
-// compiler.zero —— Zero 自举编译器的第一个里程碑
+// compiler.zero —— 用 Zero 编写的自举编译器（LLVM 后端完整核心语言）
 //
-// 用 Zero 自身编写的编译器子集：词法分析、语法分析、LLVM IR 生成。
-// 通过 `import boot` 使用自举运行时提供的列表、字符串构建器、文件与参数接口。
+// 词法分析、语法分析、作用域/常量/函数检查、头文件加载与 LLVM IR 生成。
+// 通过 `import boot` 使用自举运行时提供的列表、映射、字符串构建器、文件/路径/参数接口。
 //
 // 词法 token 种类：
-//   0 = EOF, 1 = 标识符/关键字, 2 = 整数, 3 = 字符串, 4 = 运算符/标点
+//   0 = EOF, 1 = 标识符/关键字, 2 = 整数, 3 = 字符串, 4 = 运算符/标点, 5 = 浮点数
 
 import control
 import boot
@@ -62,6 +62,18 @@ func l6(a, b, c, d, e, f): {
     return x
 }
 
+func l7(a, b, c, d, e, f, g): {
+    x = listNew()
+    listPush(x, a)
+    listPush(x, b)
+    listPush(x, c)
+    listPush(x, d)
+    listPush(x, e)
+    listPush(x, f)
+    listPush(x, g)
+    return x
+}
+
 // ---------- 基础字符判断 ----------
 
 func isDigitCode(c): {
@@ -105,6 +117,8 @@ func lexOp(src, i): {
         if byteAt(src, i + 1) == 61: return l2(">=", 2)
         return l2(">", 1)
     if c == 43:
+        if byteAt(src, i + 1) == 60 and byteAt(src, i + 2) == 112 and byteAt(src, i + 3) == 97 and byteAt(src, i + 4) == 116 and byteAt(src, i + 5) == 104 and byteAt(src, i + 6) == 62:
+            return l2("+<path>", 7)
         if byteAt(src, i + 1) == 61: return l2("+=", 2)
         return l2("+", 1)
     if c == 45:
@@ -212,7 +226,16 @@ func lex(src): {
                             start = i
                             while i < n and isDigitCode(byteAt(src, i)):
                                 i = i + 1
-                            listPush(kinds, 2)
+                            isFloat = 0
+                            if i + 1 < n and byteAt(src, i) == 46 and isDigitCode(byteAt(src, i + 1)):
+                                isFloat = 1
+                                i = i + 1
+                                while i < n and isDigitCode(byteAt(src, i)):
+                                    i = i + 1
+                            if isFloat == 1:
+                                listPush(kinds, 5)
+                            else:
+                                listPush(kinds, 2)
                             listPush(texts, byteSubstr(src, start, i - start))
                             listPush(lines, line)
                             listPush(cols, col)
@@ -267,13 +290,17 @@ func lex(src): {
 //   [6, 函数名, 参数列表]     调用
 //   [7, 运算符, 左, 右]       二元运算
 //   [8, 运算符, 操作数]       一元运算
+//   [9, 文本]                 浮点
+//   [10, 类型名, 表达式]      type_to
 // 语句节点：
-//   [1, 名字, 表达式]         赋值
+//   [1, 名字, 表达式, 是否const] 赋值
 //   [2, 表达式]               表达式语句
 //   [3, 表达式]               return
 //   [4, 条件, then块, else块] if
 //   [5, 条件, 块]             while
-//   [6, 变量, 起, 止, 含尾, 块] for
+//   [6, 变量, 起, 止, 含尾, 步长, 块] for
+//   [9, 变量, 可迭代值, 块]   each
+//   [10, 值, 分支列表, default块, 是否有default] switch
 
 func eInt(t): l2(1, t)
 func eIdent(n): l2(2, n)
@@ -283,6 +310,8 @@ func eNull(): l1(5)
 func eCall(n, args): l3(6, n, args)
 func eBin(op, a, b): l4(7, op, a, b)
 func eUn(op, a): l3(8, op, a)
+func eFloat(t): l2(9, t)
+func eTypeTo(t, e): l3(10, t, e)
 
 // ---------- 解析器辅助 ----------
 
@@ -302,6 +331,9 @@ func curLine(ctx): listGet(ctxLines(ctx), curPos(ctx))
 func curCol(ctx): listGet(ctxCols(ctx), curPos(ctx))
 func advance(ctx): listSet(ctx, 4, curPos(ctx) + 1)
 func isOp(ctx, t): curKind(ctx) == 4 and curText(ctx) == t
+func peekKind(ctx, off): listGet(ctxKinds(ctx), curPos(ctx) + off)
+func peekText(ctx, off): listGet(ctxTexts(ctx), curPos(ctx) + off)
+func isConstSuffix(ctx): peekKind(ctx, 0) == 4 and peekText(ctx, 0) == "<" and peekKind(ctx, 1) == 1 and peekText(ctx, 1) == "const" and peekKind(ctx, 2) == 4 and peekText(ctx, 2) == ">"
 
 func expectOp(ctx, t): {
     if curKind(ctx) != 4 or curText(ctx) != t:
@@ -311,20 +343,32 @@ func expectOp(ctx, t): {
 
 // ---------- 解析器 ----------
 
+func normalizeType(t): {
+    if t == "" or t == "any": return ""
+    if t == "int" or t == "float" or t == "string" or t == "str" or t == "bool": return t
+    fail("unknown type '" + t + "'")
+    return ""
+}
+
 func parseProgram(ctx): {
+    imports = listNew()
     funcs = listNew()
+    tops = listNew()
     while curKind(ctx) != 0:
         if curKind(ctx) == 1 and curText(ctx) == "import":
             importLine = curLine(ctx)
             advance(ctx)
+            importName = ""
             while curKind(ctx) != 0 and curLine(ctx) == importLine:
+                importName = importName + curText(ctx)
                 advance(ctx)
+            listPush(imports, importName)
         else:
             if curKind(ctx) == 1 and curText(ctx) == "func":
                 listPush(funcs, parseFunc(ctx))
             else:
-                fail("expected func or import at line " + curLine(ctx) + ", got '" + curText(ctx) + "'")
-    return l1(funcs)
+                listPush(tops, parseStmt(ctx))
+    return l3(imports, funcs, tops)
 }
 
 func parseFunc(ctx): {
@@ -335,6 +379,7 @@ func parseFunc(ctx): {
     advance(ctx)
     expectOp(ctx, "(")
     params = listNew()
+    ptypes = listNew()
     if !isOp(ctx, ")"):
         parsing = true
         while parsing:
@@ -342,22 +387,26 @@ func parseFunc(ctx): {
                 fail("expected parameter name at line " + curLine(ctx))
             listPush(params, curText(ctx))
             advance(ctx)
+            pt = ""
             if isOp(ctx, "<"):
-                depth = 1
                 advance(ctx)
-                while depth > 0 and curKind(ctx) != 0:
-                    if isOp(ctx, "<"): depth = depth + 1
-                    if isOp(ctx, ">"): depth = depth - 1
-                    advance(ctx)
+                if curKind(ctx) != 1:
+                    fail("expected parameter type at line " + curLine(ctx))
+                pt = normalizeType(curText(ctx))
+                advance(ctx)
+                expectOp(ctx, ">")
+            listPush(ptypes, pt)
             if isOp(ctx, ","):
                 advance(ctx)
             else:
                 parsing = false
     expectOp(ctx, ")")
+    rt = ""
     if isOp(ctx, "->"):
         advance(ctx)
         if curKind(ctx) != 1:
             fail("expected return type at line " + curLine(ctx))
+        rt = normalizeType(curText(ctx))
         advance(ctx)
     expectOp(ctx, ":")
     body = listNew()
@@ -366,7 +415,7 @@ func parseFunc(ctx): {
     else:
         expr = parseExpr(ctx)
         listPush(body, l2(3, expr))
-    return l3(fname, params, body)
+    return l5(fname, params, ptypes, rt, body)
 }
 
 func parseBraceBlock(ctx): {
@@ -389,6 +438,28 @@ func parseControlBlock(ctx, headerLine, headerCol): {
     return stmts
 }
 
+func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
+    elseStmts = listNew()
+    if curKind(ctx) == 1 and curLine(ctx) > kwLine and curCol(ctx) == kwCol:
+        if curText(ctx) == "else_if":
+            eLine = curLine(ctx)
+            eCol = curCol(ctx)
+            advance(ctx)
+            eCond = parseExpr(ctx)
+            expectOp(ctx, ":")
+            eThen = parseControlBlock(ctx, eLine, eCol)
+            nested = parseIfTail(ctx, eCond, eThen, eLine, eCol)
+            listPush(elseStmts, nested)
+        else:
+            if curText(ctx) == "else":
+                eLine = curLine(ctx)
+                eCol = curCol(ctx)
+                advance(ctx)
+                expectOp(ctx, ":")
+                elseStmts = parseControlBlock(ctx, eLine, eCol)
+    return l4(4, condExpr, thenStmts, elseStmts)
+}
+
 func parseIf(ctx): {
     kwLine = curLine(ctx)
     kwCol = curCol(ctx)
@@ -396,14 +467,7 @@ func parseIf(ctx): {
     condExpr = parseExpr(ctx)
     expectOp(ctx, ":")
     thenStmts = parseControlBlock(ctx, kwLine, kwCol)
-    elseStmts = listNew()
-    if curKind(ctx) == 1 and curText(ctx) == "else" and curLine(ctx) > kwLine and curCol(ctx) == kwCol:
-        elseLine = curLine(ctx)
-        elseCol = curCol(ctx)
-        advance(ctx)
-        expectOp(ctx, ":")
-        elseStmts = parseControlBlock(ctx, elseLine, elseCol)
-    return l4(4, condExpr, thenStmts, elseStmts)
+    return parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol)
 }
 
 func parseWhile(ctx): {
@@ -427,6 +491,39 @@ func parseFor(ctx): {
     if !(curKind(ctx) == 1 and curText(ctx) == "in"):
         fail("expected 'in' at line " + curLine(ctx))
     advance(ctx)
+    fluent = curKind(ctx) == 1 and (curText(ctx) == "from" or curText(ctx) == "to" or curText(ctx) == "step") and peekKind(ctx, 1) == 4 and peekText(ctx, 1) == "("
+    if fluent:
+        fromExpr = eInt("0")
+        toExpr = NULL
+        stepExpr = eInt("1")
+        hasTo = 0
+        more = 1
+        while more:
+            fname = curText(ctx)
+            advance(ctx)
+            expectOp(ctx, "(")
+            val = parseExpr(ctx)
+            expectOp(ctx, ")")
+            if fname == "from":
+                fromExpr = val
+            else:
+                if fname == "to":
+                    toExpr = val
+                    hasTo = 1
+                else:
+                    if fname == "step":
+                        stepExpr = val
+                    else:
+                        fail("unknown range call '" + fname + "'")
+            if isOp(ctx, "."):
+                advance(ctx)
+            else:
+                more = 0
+        if hasTo == 0:
+            fail("a range needs to(...) at line " + kwLine)
+        expectOp(ctx, ":")
+        fbody = parseControlBlock(ctx, kwLine, kwCol)
+        return l7(6, varName, fromExpr, toExpr, 0, stepExpr, fbody)
     startExpr = parseExpr(ctx)
     inclusive = 0
     if isOp(ctx, "..="):
@@ -440,7 +537,75 @@ func parseFor(ctx): {
     endExpr = parseExpr(ctx)
     expectOp(ctx, ":")
     body = parseControlBlock(ctx, kwLine, kwCol)
-    return l6(6, varName, startExpr, endExpr, inclusive, body)
+    return l7(6, varName, startExpr, endExpr, inclusive, eInt("1"), body)
+}
+
+func parseEach(ctx): {
+    kwLine = curLine(ctx)
+    kwCol = curCol(ctx)
+    advance(ctx) // each
+    if curKind(ctx) != 1:
+        fail("expected each variable at line " + curLine(ctx))
+    varName = curText(ctx)
+    advance(ctx)
+    if !(curKind(ctx) == 1 and curText(ctx) == "in"):
+        fail("expected 'in' after each variable at line " + curLine(ctx))
+    advance(ctx)
+    iterExpr = parseExpr(ctx)
+    expectOp(ctx, ":")
+    body = parseControlBlock(ctx, kwLine, kwCol)
+    return l4(9, varName, iterExpr, body)
+}
+
+func parseSwitch(ctx): {
+    kwLine = curLine(ctx)
+    kwCol = curCol(ctx)
+    advance(ctx) // switch
+    switchVal = parseExpr(ctx)
+    expectOp(ctx, ":")
+    arms = listNew()
+    defBody = listNew()
+    hasDef = 0
+    armCol = -1
+    keep = 1
+    while keep:
+        if curKind(ctx) == 1 and (curText(ctx) == "case" or curText(ctx) == "default") and curLine(ctx) > kwLine and curCol(ctx) > kwCol:
+            if armCol < 0:
+                armCol = curCol(ctx)
+            if curCol(ctx) != armCol:
+                keep = 0
+            else:
+                aLine = curLine(ctx)
+                aCol = curCol(ctx)
+                isCase = curText(ctx) == "case"
+                advance(ctx)
+                if isCase:
+                    armVal = parseExpr(ctx)
+                    expectOp(ctx, ":")
+                    armBody = parseControlBlock(ctx, aLine, aCol)
+                    listPush(arms, l2(armVal, armBody))
+                else:
+                    expectOp(ctx, ":")
+                    defBody = parseControlBlock(ctx, aLine, aCol)
+                    hasDef = 1
+                    keep = 0
+        else:
+            keep = 0
+    return l5(10, switchVal, arms, defBody, hasDef)
+}
+
+func parseScope(ctx): {
+    advance(ctx) // scope
+    if curKind(ctx) != 1:
+        fail("expected scope kind after 'scope' at line " + curLine(ctx))
+    kindName = curText(ctx)
+    advance(ctx)
+    if kindName == "lowlevel":
+        fail("scope lowlevel needs the Rust backend")
+    if kindName != "highlevel":
+        fail("unknown scope kind '" + kindName + "'")
+    body = parseBraceBlock(ctx)
+    return l2(11, body)
 }
 
 func parseReturn(ctx): {
@@ -458,6 +623,10 @@ func parseStmt(ctx): {
         if word == "if": return parseIf(ctx)
         if word == "while": return parseWhile(ctx)
         if word == "for": return parseFor(ctx)
+        if word == "each": return parseEach(ctx)
+        if word == "switch": return parseSwitch(ctx)
+        if word == "try": fail("try/catch needs the Rust backend")
+        if word == "scope": return parseScope(ctx)
         if word == "return": return parseReturn(ctx)
         if word == "break":
             advance(ctx)
@@ -471,7 +640,13 @@ func parseStmt(ctx): {
         rhs = parseExpr(ctx)
         if listGet(left, 0) != 2:
             fail("assignment target must be a variable at line " + curLine(ctx))
-        return l3(1, listGet(left, 1), rhs)
+        isConst = 0
+        if isConstSuffix(ctx):
+            isConst = 1
+            advance(ctx)
+            advance(ctx)
+            advance(ctx)
+        return l4(1, listGet(left, 1), rhs, isConst)
     if isOp(ctx, "+=") or isOp(ctx, "-=") or isOp(ctx, "*="):
         opRaw = curText(ctx)
         advance(ctx)
@@ -481,7 +656,7 @@ func parseStmt(ctx): {
         opName = "+"
         if opRaw == "-=": opName = "-"
         if opRaw == "*=": opName = "*"
-        return l3(1, listGet(left, 1), eBin(opName, left, rhs))
+        return l4(1, listGet(left, 1), eBin(opName, left, rhs), 0)
     return l2(2, left)
 }
 
@@ -532,7 +707,7 @@ func parseComparison(ctx): {
     left = parseAdd(ctx)
     looping = true
     while looping:
-        if isOp(ctx, "<") or isOp(ctx, "<=") or isOp(ctx, ">") or isOp(ctx, ">="):
+        if (isOp(ctx, "<") and !isConstSuffix(ctx)) or isOp(ctx, "<=") or isOp(ctx, ">") or isOp(ctx, ">="):
             op = curText(ctx)
             advance(ctx)
             right = parseAdd(ctx)
@@ -546,7 +721,7 @@ func parseAdd(ctx): {
     left = parseMul(ctx)
     looping = true
     while looping:
-        if isOp(ctx, "+") or isOp(ctx, "-"):
+        if isOp(ctx, "+") or isOp(ctx, "-") or isOp(ctx, "+<path>"):
             op = curText(ctx)
             advance(ctx)
             right = parseMul(ctx)
@@ -585,6 +760,10 @@ func parsePrimary(ctx): {
         txt = curText(ctx)
         advance(ctx)
         return eInt(txt)
+    if k == 5:
+        txt = curText(ctx)
+        advance(ctx)
+        return eFloat(txt)
     if k == 3:
         txt = curText(ctx)
         advance(ctx)
@@ -595,6 +774,19 @@ func parsePrimary(ctx): {
         if word == "true": return eBool(1)
         if word == "false": return eBool(0)
         if word == "NULL" or word == "null": return eNull()
+        if word == "type_to" and isOp(ctx, "<"):
+            advance(ctx)
+            if curKind(ctx) != 1:
+                fail("expected type name after type_to< at line " + curLine(ctx))
+            typeName = curText(ctx)
+            advance(ctx)
+            expectOp(ctx, ">")
+            expectOp(ctx, "(")
+            inner = eNull()
+            if !isOp(ctx, ")"):
+                inner = parseExpr(ctx)
+            expectOp(ctx, ")")
+            return eTypeTo(typeName, inner)
         if isOp(ctx, "("):
             advance(ctx)
             args = listNew()
@@ -624,6 +816,10 @@ func parsePrimary(ctx): {
 //   3 标签编号             4 字符串编号         5 当前函数 allocas SB
 //   6 当前函数 body SB     7 变量名列表         8 变量槽列表
 //   9 循环标签栈(平铺)     10 当前块是否已终结(0/1)
+//   11 是否在顶层 main（1 = ret 返回 i32 0）
+//   12 当前函数返回类型（"" 表示动态）
+//   13/14 已定义函数名 / 参数个数（程序级）
+//   15 当前函数中的 const 变量名列表
 
 func newEmitter(): {
     st = listNew()
@@ -638,7 +834,29 @@ func newEmitter(): {
     listPush(st, listNew())
     listPush(st, listNew())
     listPush(st, 0)
+    listPush(st, 0)
+    listPush(st, "")
+    listPush(st, listNew())
+    listPush(st, listNew())
+    listPush(st, listNew())
     return st
+}
+
+func typeCode(t): {
+    if t == "int": return 1
+    if t == "float": return 2
+    if t == "string" or t == "str": return 3
+    if t == "bool": return 4
+    return 0
+}
+
+func listIndex(items, value): {
+    i = 0
+    while i < listLen(items):
+        if listGet(items, i) == value:
+            return i
+        i = i + 1
+    return -1
 }
 
 func eTmp(st): {
@@ -688,12 +906,11 @@ func eDeclareVar(st, name, slot): {
 func eVarFind(st, name): {
     names = listGet(st, 7)
     slots = listGet(st, 8)
-    n = listLen(names)
-    i = 0
-    while i < n:
+    i = listLen(names) - 1
+    while i >= 0:
         if listGet(names, i) == name:
             return listGet(slots, i)
-        i = i + 1
+        i = i - 1
     return NULL
 }
 
@@ -779,11 +996,80 @@ func bootInfo(name): {
     if name == "byteLen": return l2("zero_boot_byte_len", 1)
     if name == "byteAt": return l2("zero_boot_byte_at", 2)
     if name == "byteSubstr": return l2("zero_boot_byte_substr", 3)
+    if name == "strContains": return l2("zcontains", 2)
+    if name == "strStartsWith": return l2("zstartswith", 2)
+    if name == "strEndsWith": return l2("zendswith", 2)
+    if name == "strTrim": return l2("ztrim", 1)
+    if name == "strUpper": return l2("zupper", 1)
+    if name == "strLower": return l2("zlower", 1)
+    if name == "strReplace": return l2("zreplace", 3)
+    if name == "strRepeat": return l2("zrepeat", 2)
+    if name == "strReverse": return l2("zreverse", 1)
+    if name == "strCount": return l2("zcount", 2)
+    if name == "pathJoin": return l2("zpath_join", 2)
+    if name == "formatPath": return l2("zformat_path", 1)
+    if name == "userPath": return l2("zuser_path", 0)
+    if name == "env": return l2("zero_boot_env", 1)
+    if name == "fileExists": return l2("zero_boot_file_exists", 1)
+    if name == "currentDir": return l2("zero_boot_current_dir", 0)
+    if name == "runCommand": return l2("zero_call_sys", 1)
+    if name == "call_sys": return l2("zero_call_sys", 1)
+    if name == "inputS": return l2("zero_input_s", 0)
+    if name == "input_s": return l2("zero_input_s", 0)
+    if name == "mapNew": return l2("zero_boot_map_new", 0)
+    if name == "mapSet": return l2("zero_boot_map_set", 3)
+    if name == "mapGet": return l2("zero_boot_map_get", 2)
+    if name == "mapHas": return l2("zero_boot_map_has", 2)
+    if name == "mapDel": return l2("zero_boot_map_del", 2)
+    if name == "mapLen": return l2("zero_boot_map_len", 1)
+    if name == "zadd": return l2("zadd", 2)
+    if name == "zsub": return l2("zsub", 2)
+    if name == "zmul": return l2("zmul", 2)
+    if name == "zdiv": return l2("zdiv", 2)
+    if name == "zrem": return l2("zrem", 2)
+    if name == "zneg": return l2("zneg", 1)
+    if name == "zsqrt": return l2("zsqrt", 1)
+    if name == "zfloor": return l2("zfloor", 1)
+    if name == "zceil": return l2("zceil", 1)
+    if name == "zround": return l2("zround", 1)
+    if name == "zabs": return l2("zabs", 1)
+    if name == "zsign": return l2("zsign", 1)
+    if name == "zmax": return l2("zmax", 2)
+    if name == "zmin": return l2("zmin", 2)
+    if name == "zclamp": return l2("zclamp", 3)
+    if name == "zpow": return l2("zpow", 2)
+    if name == "zfactorial": return l2("zfactorial", 1)
+    if name == "zgcd": return l2("zgcd", 2)
+    if name == "zlcm": return l2("zlcm", 2)
+    if name == "zis_even": return l2("zis_even", 1)
+    if name == "zis_odd": return l2("zis_odd", 1)
+    if name == "zdigit_sum": return l2("zdigit_sum", 1)
+    if name == "zlen": return l2("zlen", 1)
+    if name == "zupper": return l2("zupper", 1)
+    if name == "zlower": return l2("zlower", 1)
+    if name == "ztrim": return l2("ztrim", 1)
+    if name == "zcontains": return l2("zcontains", 2)
+    if name == "zstartswith": return l2("zstartswith", 2)
+    if name == "zendswith": return l2("zendswith", 2)
+    if name == "zis_empty": return l2("zis_empty", 1)
+    if name == "zchar_at": return l2("zchar_at", 2)
+    if name == "zsubstr": return l2("zsubstr", 3)
+    if name == "zreplace": return l2("zreplace", 3)
+    if name == "zrepeat": return l2("zrepeat", 2)
+    if name == "zreverse": return l2("zreverse", 1)
+    if name == "zindex_of": return l2("zindex_of", 2)
+    if name == "zcount": return l2("zcount", 2)
+    if name == "zpath_join": return l2("zpath_join", 2)
+    if name == "zformat_path": return l2("zformat_path", 1)
+    if name == "zuser_path": return l2("zuser_path", 0)
+    if name == "ztaskkill": return l2("ztaskkill", 1)
+    if name == "zsleep": return l2("zsleep", 1)
     return listNew()
 }
 
 func opSymbol(op): {
     if op == "+": return "zero_add"
+    if op == "+<path>": return "zpath_join"
     if op == "-": return "zero_sub"
     if op == "*": return "zero_mul"
     if op == "/": return "zero_div"
@@ -831,9 +1117,36 @@ func ePrintCall(st, args): {
     return res
 }
 
+func eInputCall(st, args): {
+    if listLen(args) < 1:
+        fail("input requires a format argument")
+    fmtPtr = eExpr(st, listGet(args, 0))
+    nargs = listLen(args) - 1
+    arrPtr = "null"
+    if nargs > 0:
+        arr = eAlloca(st, "[" + nargs + " x ptr]")
+        i = 0
+        while i < nargs:
+            v = eExpr(st, listGet(args, i + 1))
+            gep = eTmp(st)
+            eEmit(st, gep + " = getelementptr [" + nargs + " x ptr], ptr " + arr + ", i64 0, i64 " + i)
+            eEmit(st, "store ptr " + v + ", ptr " + gep)
+            i = i + 1
+        arrPtr = arr
+    res = eTmp(st)
+    eEmit(st, res + " = call ptr @zero_input_dyn(ptr " + fmtPtr + ", ptr " + arrPtr + ", i64 " + nargs + ")")
+    return res
+}
+
 func eGenCall(st, name, args): {
     if name == "print":
         return ePrintCall(st, args)
+    if name == "input":
+        return eInputCall(st, args)
+    if name == "call_rust":
+        fail("call_rust needs the Rust backend")
+    if name == "set_stream" or name == "streaming" or name == "stop_streaming":
+        fail("io streams need the Rust backend")
     info = bootInfo(name)
     if listLen(info) > 0:
         sym = listGet(info, 0)
@@ -848,6 +1161,13 @@ func eGenCall(st, name, args): {
         t = eTmp(st)
         eEmit(st, t + " = call ptr @" + sym + "(" + joinPtrArgs(vals) + ")")
         return t
+    fnames = listGet(st, 13)
+    farities = listGet(st, 14)
+    fidx = listIndex(fnames, name)
+    if fidx < 0:
+        fail("unknown function '" + name + "'")
+    if listLen(args) != listGet(farities, fidx):
+        fail("function '" + name + "' expects " + listGet(farities, fidx) + " argument(s), found " + listLen(args))
     vals = listNew()
     i = 0
     while i < listLen(args):
@@ -942,6 +1262,21 @@ func eExpr(st, node): {
         t = eTmp(st)
         eEmit(st, t + " = call ptr @" + sym + "(ptr " + v + ")")
         return t
+    if kind == 9:
+        t = eTmp(st)
+        eEmit(st, t + " = call ptr @zero_float(double " + listGet(node, 1) + ")")
+        return t
+    if kind == 10:
+        typeName = listGet(node, 1)
+        v = eExpr(st, listGet(node, 2))
+        sym = "zero_to_int"
+        if typeName == "float": sym = "zero_to_float"
+        else_if typeName == "string" or typeName == "str": sym = "zero_to_str"
+        else_if typeName == "bool": sym = "zero_to_bool"
+        else_if typeName != "int": fail("unknown type_to type '" + typeName + "'")
+        t = eTmp(st)
+        eEmit(st, t + " = call ptr @" + sym + "(ptr " + v + ")")
+        return t
     fail("unknown expression kind " + kind)
     return NULL
 }
@@ -980,6 +1315,24 @@ func eStmts(st, stmts): {
         i = i + 1
 }
 
+func popVarsTo(st, mark): {
+    names = listGet(st, 7)
+    slots = listGet(st, 8)
+    while listLen(names) > mark:
+        listPop(names)
+        listPop(slots)
+}
+
+func eScopedStmts(st, stmts): {
+    vmark = listLen(listGet(st, 7))
+    cmark = listLen(listGet(st, 15))
+    eStmts(st, stmts)
+    popVarsTo(st, vmark)
+    consts = listGet(st, 15)
+    while listLen(consts) > cmark:
+        listPop(consts)
+}
+
 func eIf(st, node): {
     cond = listGet(node, 1)
     thenS = listGet(node, 2)
@@ -992,13 +1345,13 @@ func eIf(st, node): {
     eEmit(st, "br i1 " + ci + ", label %" + thenL + ", label %" + elseL)
     listSet(st, 10, 1)
     eBlock(st, thenL)
-    eStmts(st, thenS)
+    eScopedStmts(st, thenS)
     if listGet(st, 10) == 0:
         eEmit(st, "br label %" + endL)
         listSet(st, 10, 1)
     eBlock(st, elseL)
     if listLen(elseS) > 0:
-        eStmts(st, elseS)
+        eScopedStmts(st, elseS)
     if listGet(st, 10) == 0:
         eEmit(st, "br label %" + endL)
         listSet(st, 10, 1)
@@ -1020,7 +1373,7 @@ func eWhile(st, node): {
     listSet(st, 10, 1)
     eBlock(st, bodyL)
     pushLoop(st, endL, condL)
-    eStmts(st, body)
+    eScopedStmts(st, body)
     popLoop(st)
     if listGet(st, 10) == 0:
         eEmit(st, "br label %" + condL)
@@ -1033,20 +1386,26 @@ func eFor(st, node): {
     startN = listGet(node, 2)
     endN = listGet(node, 3)
     inclusive = listGet(node, 4)
-    body = listGet(node, 5)
+    stepN = listGet(node, 5)
+    body = listGet(node, 6)
     sv = eExpr(st, startN)
     si = eTmp(st)
     eEmit(st, si + " = call i64 @zero_as_int_or(ptr " + sv + ", i64 0)")
     ev = eExpr(st, endN)
     ei = eTmp(st)
     eEmit(st, ei + " = call i64 @zero_as_int_or(ptr " + ev + ", i64 0)")
+    stv = eExpr(st, stepN)
+    sti = eTmp(st)
+    eEmit(st, sti + " = call i64 @zero_as_int_or(ptr " + stv + ", i64 1)")
     if inclusive == 1:
         adj = eTmp(st)
         eEmit(st, adj + " = add i64 " + ei + ", 1")
         ei = adj
     li = eAlloca(st, "i64")
     eEmit(st, "store i64 " + si + ", ptr " + li)
-    vslot = eVarSlot(st, varName, 1)
+    vmark = listLen(listGet(st, 7))
+    vslot = eAlloca(st, "ptr")
+    eDeclareVar(st, varName, vslot)
     condL = eLabel(st, "fcond")
     bodyL = eLabel(st, "fbody")
     incL = eLabel(st, "finc")
@@ -1056,8 +1415,20 @@ func eFor(st, node): {
     eBlock(st, condL)
     cur = eTmp(st)
     eEmit(st, cur + " = load i64, ptr " + li)
+    ge0 = eTmp(st)
+    eEmit(st, ge0 + " = icmp sgt i64 " + sti + ", -1")
+    lt = eTmp(st)
+    eEmit(st, lt + " = icmp slt i64 " + cur + ", " + ei)
+    p1 = eTmp(st)
+    eEmit(st, p1 + " = and i1 " + ge0 + ", " + lt)
+    neg = eTmp(st)
+    eEmit(st, neg + " = icmp slt i64 " + sti + ", 0")
+    gt = eTmp(st)
+    eEmit(st, gt + " = icmp sgt i64 " + cur + ", " + ei)
+    p2 = eTmp(st)
+    eEmit(st, p2 + " = and i1 " + neg + ", " + gt)
     cmp = eTmp(st)
-    eEmit(st, cmp + " = icmp slt i64 " + cur + ", " + ei)
+    eEmit(st, cmp + " = or i1 " + p1 + ", " + p2)
     eEmit(st, "br i1 " + cmp + ", label %" + bodyL + ", label %" + endL)
     listSet(st, 10, 1)
     eBlock(st, bodyL)
@@ -1065,8 +1436,9 @@ func eFor(st, node): {
     eEmit(st, zv + " = call ptr @zero_int(i64 " + cur + ")")
     eEmit(st, "store ptr " + zv + ", ptr " + vslot)
     pushLoop(st, endL, incL)
-    eStmts(st, body)
+    eScopedStmts(st, body)
     popLoop(st)
+    popVarsTo(st, vmark)
     if listGet(st, 10) == 0:
         eEmit(st, "br label %" + incL)
         listSet(st, 10, 1)
@@ -1074,26 +1446,175 @@ func eFor(st, node): {
     cur2 = eTmp(st)
     eEmit(st, cur2 + " = load i64, ptr " + li)
     nxt = eTmp(st)
-    eEmit(st, nxt + " = add i64 " + cur2 + ", 1")
+    eEmit(st, nxt + " = add i64 " + cur2 + ", " + sti)
     eEmit(st, "store i64 " + nxt + ", ptr " + li)
     eEmit(st, "br label %" + condL)
     listSet(st, 10, 1)
     eBlock(st, endL)
 }
 
+func eEach(st, node): {
+    varName = listGet(node, 1)
+    iterN = listGet(node, 2)
+    body = listGet(node, 3)
+    iv = eExpr(st, iterN)
+    vmark = listLen(listGet(st, 7))
+    vslot = eAlloca(st, "ptr")
+    eDeclareVar(st, varName, vslot)
+    tag = eTmp(st)
+    eEmit(st, tag + " = call i32 @zero_tag(ptr " + iv + ")")
+    isInt = eTmp(st)
+    eEmit(st, isInt + " = icmp eq i32 " + tag + ", 1")
+    intL = eLabel(st, "eachint")
+    chkL = eLabel(st, "eachchk")
+    strL = eLabel(st, "eachstr")
+    endL = eLabel(st, "eachend")
+    eEmit(st, "br i1 " + isInt + ", label %" + intL + ", label %" + chkL)
+    listSet(st, 10, 1)
+    eBlock(st, intL)
+    n = eTmp(st)
+    eEmit(st, n + " = call i64 @zero_as_int(ptr " + iv + ")")
+    li = eAlloca(st, "i64")
+    eEmit(st, "store i64 0, ptr " + li)
+    icL = eLabel(st, "eicond")
+    ibL = eLabel(st, "eibody")
+    iiL = eLabel(st, "eiinc")
+    eEmit(st, "br label %" + icL)
+    listSet(st, 10, 1)
+    eBlock(st, icL)
+    cur = eTmp(st)
+    eEmit(st, cur + " = load i64, ptr " + li)
+    cmp = eTmp(st)
+    eEmit(st, cmp + " = icmp slt i64 " + cur + ", " + n)
+    eEmit(st, "br i1 " + cmp + ", label %" + ibL + ", label %" + endL)
+    listSet(st, 10, 1)
+    eBlock(st, ibL)
+    zv = eTmp(st)
+    eEmit(st, zv + " = call ptr @zero_int(i64 " + cur + ")")
+    eEmit(st, "store ptr " + zv + ", ptr " + vslot)
+    pushLoop(st, endL, iiL)
+    eScopedStmts(st, body)
+    popLoop(st)
+    if listGet(st, 10) == 0:
+        eEmit(st, "br label %" + iiL)
+        listSet(st, 10, 1)
+    eBlock(st, iiL)
+    c2 = eTmp(st)
+    eEmit(st, c2 + " = load i64, ptr " + li)
+    nx = eTmp(st)
+    eEmit(st, nx + " = add i64 " + c2 + ", 1")
+    eEmit(st, "store i64 " + nx + ", ptr " + li)
+    eEmit(st, "br label %" + icL)
+    listSet(st, 10, 1)
+    eBlock(st, chkL)
+    isStr = eTmp(st)
+    eEmit(st, isStr + " = icmp eq i32 " + tag + ", 4")
+    eEmit(st, "br i1 " + isStr + ", label %" + strL + ", label %" + endL)
+    listSet(st, 10, 1)
+    eBlock(st, strL)
+    sn = eTmp(st)
+    eEmit(st, sn + " = call i64 @zero_str_char_count(ptr " + iv + ")")
+    si = eAlloca(st, "i64")
+    eEmit(st, "store i64 0, ptr " + si)
+    scL = eLabel(st, "esc")
+    sbL = eLabel(st, "esb")
+    siL = eLabel(st, "esi")
+    eEmit(st, "br label %" + scL)
+    listSet(st, 10, 1)
+    eBlock(st, scL)
+    cs = eTmp(st)
+    eEmit(st, cs + " = load i64, ptr " + si)
+    cmps = eTmp(st)
+    eEmit(st, cmps + " = icmp slt i64 " + cs + ", " + sn)
+    eEmit(st, "br i1 " + cmps + ", label %" + sbL + ", label %" + endL)
+    listSet(st, 10, 1)
+    eBlock(st, sbL)
+    chv = eTmp(st)
+    eEmit(st, chv + " = call ptr @zero_str_char_at(ptr " + iv + ", i64 " + cs + ")")
+    eEmit(st, "store ptr " + chv + ", ptr " + vslot)
+    pushLoop(st, endL, siL)
+    eScopedStmts(st, body)
+    popLoop(st)
+    if listGet(st, 10) == 0:
+        eEmit(st, "br label %" + siL)
+        listSet(st, 10, 1)
+    eBlock(st, siL)
+    cs2 = eTmp(st)
+    eEmit(st, cs2 + " = load i64, ptr " + si)
+    ns = eTmp(st)
+    eEmit(st, ns + " = add i64 " + cs2 + ", 1")
+    eEmit(st, "store i64 " + ns + ", ptr " + si)
+    eEmit(st, "br label %" + scL)
+    listSet(st, 10, 1)
+    popVarsTo(st, vmark)
+    eBlock(st, endL)
+}
+
+func eSwitch(st, node): {
+    valN = listGet(node, 1)
+    arms = listGet(node, 2)
+    defBody = listGet(node, 3)
+    hasDef = listGet(node, 4)
+    v = eExpr(st, valN)
+    endL = eLabel(st, "swend")
+    i = 0
+    while i < listLen(arms):
+        arm = listGet(arms, i)
+        av = eExpr(st, listGet(arm, 0))
+        eq = eTmp(st)
+        eEmit(st, eq + " = call ptr @zero_eq(ptr " + v + ", ptr " + av + ")")
+        cond = eTruthy(st, eq)
+        armL = eLabel(st, "swarm")
+        nextL = eLabel(st, "swnext")
+        eEmit(st, "br i1 " + cond + ", label %" + armL + ", label %" + nextL)
+        listSet(st, 10, 1)
+        eBlock(st, armL)
+        eScopedStmts(st, listGet(arm, 1))
+        if listGet(st, 10) == 0:
+            eEmit(st, "br label %" + endL)
+            listSet(st, 10, 1)
+        eBlock(st, nextL)
+        i = i + 1
+    if hasDef == 1:
+        eScopedStmts(st, defBody)
+    if listGet(st, 10) == 0:
+        eEmit(st, "br label %" + endL)
+        listSet(st, 10, 1)
+    eBlock(st, endL)
+}
+
 func eStmt(st, node): {
     kind = listGet(node, 0)
     if kind == 1:
+        varName = listGet(node, 1)
         v = eExpr(st, listGet(node, 2))
-        slot = eVarSlot(st, listGet(node, 1), 1)
-        eEmit(st, "store ptr " + v + ", ptr " + slot)
+        isConst = listGet(node, 3)
+        existing = eVarFind(st, varName)
+        if isConst == 1:
+            if existing != NULL:
+                fail("cannot redeclare variable '" + varName + "' as const")
+            slot = eVarSlot(st, varName, 1)
+            listPush(listGet(st, 15), slot)
+            eEmit(st, "store ptr " + v + ", ptr " + slot)
+        else:
+            if existing != NULL and listHas(listGet(st, 15), existing):
+                fail("cannot assign to const variable '" + varName + "'")
+            slot = eVarSlot(st, varName, 1)
+            eEmit(st, "store ptr " + v + ", ptr " + slot)
         return NULL
     if kind == 2:
         eExpr(st, listGet(node, 1))
         return NULL
     if kind == 3:
         v = eExpr(st, listGet(node, 1))
-        eEmit(st, "ret ptr " + v)
+        if listGet(st, 11) == 1:
+            eEmit(st, "ret i32 0")
+        else:
+            rt = listGet(st, 12)
+            tc = typeCode(rt)
+            if tc > 0:
+                eEmit(st, "call void @zero_check_type(ptr " + v + ", i32 " + tc + ")")
+            eEmit(st, "ret ptr " + v)
         listSet(st, 10, 1)
         return NULL
     if kind == 4:
@@ -1113,6 +1634,15 @@ func eStmt(st, node): {
         eEmit(st, "br label %" + loopContinueLabel(st))
         listSet(st, 10, 1)
         return NULL
+    if kind == 9:
+        eEach(st, node)
+        return NULL
+    if kind == 10:
+        eSwitch(st, node)
+        return NULL
+    if kind == 11:
+        eScopedStmts(st, listGet(node, 1))
+        return NULL
     fail("unknown statement kind " + kind)
     return NULL
 }
@@ -1126,13 +1656,19 @@ func eResetFn(st): {
     listSet(st, 8, listNew())
     listSet(st, 9, listNew())
     listSet(st, 10, 0)
+    listSet(st, 11, 0)
+    listSet(st, 12, "")
+    listSet(st, 15, listNew())
 }
 
 func eFunction(st, fnode): {
     fname = listGet(fnode, 0)
     params = listGet(fnode, 1)
-    body = listGet(fnode, 2)
+    ptypes = listGet(fnode, 2)
+    retType = listGet(fnode, 3)
+    body = listGet(fnode, 4)
     eResetFn(st)
+    listSet(st, 12, retType)
     pdecl = sbNew()
     i = 0
     while i < listLen(params):
@@ -1142,10 +1678,22 @@ func eFunction(st, fnode): {
         eDeclareVar(st, listGet(params, i), slot)
         eEmit(st, "store ptr %arg" + i + ", ptr " + slot)
         i = i + 1
-    eStmts(st, body)
+    i = 0
+    while i < listLen(params):
+        tc = typeCode(listGet(ptypes, i))
+        if tc > 0:
+            slotc = eVarSlot(st, listGet(params, i), 0)
+            vc = eTmp(st)
+            eEmit(st, vc + " = load ptr, ptr " + slotc)
+            eEmit(st, "call void @zero_check_type(ptr " + vc + ", i32 " + tc + ")")
+        i = i + 1
+    eScopedStmts(st, body)
     if listGet(st, 10) == 0:
         nilv = eTmp(st)
         eEmit(st, nilv + " = call ptr @zero_nil()")
+        rtc = typeCode(listGet(st, 12))
+        if rtc > 0:
+            eEmit(st, "call void @zero_check_type(ptr " + nilv + ", i32 " + rtc + ")")
         eEmit(st, "ret ptr " + nilv)
         listSet(st, 10, 1)
     out = listGet(st, 0)
@@ -1170,9 +1718,12 @@ func ePrelude(out): {
     sbAppend(out, "; Generated by Zero bootstrap compiler\n")
     sbAppend(out, "declare ptr @zero_nil()\n")
     sbAppend(out, "declare ptr @zero_int(i64)\n")
+    sbAppend(out, "declare ptr @zero_float(double)\n")
     sbAppend(out, "declare ptr @zero_bool(i32)\n")
     sbAppend(out, "declare ptr @zero_str(ptr, i64)\n")
     sbAppend(out, "declare i32 @zero_truthy(ptr)\n")
+    sbAppend(out, "declare i32 @zero_tag(ptr)\n")
+    sbAppend(out, "declare i64 @zero_as_int(ptr)\n")
     sbAppend(out, "declare i64 @zero_as_int_or(ptr, i64)\n")
     sbAppend(out, "declare ptr @zero_add(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_sub(ptr, ptr)\n")
@@ -1187,7 +1738,17 @@ func ePrelude(out): {
     sbAppend(out, "declare ptr @zero_le(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_gt(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_ge(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_to_int(ptr)\n")
+    sbAppend(out, "declare ptr @zero_to_float(ptr)\n")
+    sbAppend(out, "declare ptr @zero_to_str(ptr)\n")
+    sbAppend(out, "declare ptr @zero_to_bool(ptr)\n")
+    sbAppend(out, "declare void @zero_check_type(ptr, i32)\n")
     sbAppend(out, "declare void @zero_print_dyn(ptr, ptr, i64)\n")
+    sbAppend(out, "declare ptr @zero_input_s()\n")
+    sbAppend(out, "declare ptr @zero_input_dyn(ptr, ptr, i64)\n")
+    sbAppend(out, "declare ptr @zero_call_sys(ptr)\n")
+    sbAppend(out, "declare i64 @zero_str_char_count(ptr)\n")
+    sbAppend(out, "declare ptr @zero_str_char_at(ptr, i64)\n")
     sbAppend(out, "declare void @zero_set_args(i32, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_argc()\n")
     sbAppend(out, "declare ptr @zero_boot_arg(ptr)\n")
@@ -1205,19 +1766,192 @@ func ePrelude(out): {
     sbAppend(out, "declare ptr @zero_boot_sb_append(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_sb_append_int(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_sb_finish(ptr)\n")
-    sbAppend(out, "declare ptr @zlen(ptr)\n")
-    sbAppend(out, "declare ptr @zchar_at(ptr, ptr)\n")
-    sbAppend(out, "declare ptr @zsubstr(ptr, ptr, ptr)\n")
-    sbAppend(out, "declare ptr @zindex_of(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_char_code_at(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_chr(ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_byte_len(ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_byte_at(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_byte_substr(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_env(ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_file_exists(ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_current_dir()\n")
+    sbAppend(out, "declare ptr @zero_boot_map_new()\n")
+    sbAppend(out, "declare ptr @zero_boot_map_set(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_map_get(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_map_has(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_map_del(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_map_len(ptr)\n")
+    sbAppend(out, "declare ptr @zadd(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zsub(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zmul(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zdiv(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zrem(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zneg(ptr)\n")
+    sbAppend(out, "declare ptr @zsqrt(ptr)\n")
+    sbAppend(out, "declare ptr @zfloor(ptr)\n")
+    sbAppend(out, "declare ptr @zceil(ptr)\n")
+    sbAppend(out, "declare ptr @zround(ptr)\n")
+    sbAppend(out, "declare ptr @zabs(ptr)\n")
+    sbAppend(out, "declare ptr @zsign(ptr)\n")
+    sbAppend(out, "declare ptr @zmax(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zmin(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zclamp(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zpow(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zfactorial(ptr)\n")
+    sbAppend(out, "declare ptr @zgcd(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zlcm(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zis_even(ptr)\n")
+    sbAppend(out, "declare ptr @zis_odd(ptr)\n")
+    sbAppend(out, "declare ptr @zdigit_sum(ptr)\n")
+    sbAppend(out, "declare ptr @zlen(ptr)\n")
+    sbAppend(out, "declare ptr @zupper(ptr)\n")
+    sbAppend(out, "declare ptr @zlower(ptr)\n")
+    sbAppend(out, "declare ptr @ztrim(ptr)\n")
+    sbAppend(out, "declare ptr @zcontains(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zstartswith(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zendswith(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zis_empty(ptr)\n")
+    sbAppend(out, "declare ptr @zchar_at(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zsubstr(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zreplace(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zrepeat(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zreverse(ptr)\n")
+    sbAppend(out, "declare ptr @zindex_of(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zcount(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zpath_join(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zformat_path(ptr)\n")
+    sbAppend(out, "declare ptr @zuser_path()\n")
+    sbAppend(out, "declare ptr @ztaskkill(ptr)\n")
+    sbAppend(out, "declare ptr @zsleep(ptr)\n")
 }
 
-func compileProgram(prog): {
-    funcs = listGet(prog, 0)
+func eMainTop(st, tops): {
+    eResetFn(st)
+    listSet(st, 11, 1)
+    eEmit(st, "call void @zero_set_args(i32 %argc, ptr %argv)")
+    eScopedStmts(st, tops)
+    if listGet(st, 10) == 0:
+        eEmit(st, "ret i32 0")
+        listSet(st, 10, 1)
+    out = listGet(st, 0)
+    sbAppend(out, "define i32 @main(i32 %argc, ptr %argv) {\n")
+    sbAppend(out, "entry:\n")
+    sbAppend(out, sbFinish(listGet(st, 5)))
+    sbAppend(out, sbFinish(listGet(st, 6)))
+    sbAppend(out, "}\n")
+}
+
+func listHas(items, value): {
+    i = 0
+    while i < listLen(items):
+        if listGet(items, i) == value:
+            return true
+        i = i + 1
+    return false
+}
+
+func dirName(path): {
+    n = byteLen(path)
+    i = n - 1
+    while i >= 0:
+        b = byteAt(path, i)
+        if b == 47 or b == 92:
+            return byteSubstr(path, 0, i)
+        i = i - 1
+    return ""
+}
+
+func joinPath(dir, name): {
+    if dir == "":
+        return name
+    return pathJoin(dir, name)
+}
+
+func headerIgnored(name): {
+    if name == "control" or name == "boot" or name == "io": return true
+    if name == "lowlevel_math" or name == "lowlevel_strings" or name == "lowlevel_sys": return true
+    if name == "lowlevel_sleep" or name == "lowlevel_win" or name == "lowlevel_server": return true
+    return false
+}
+
+func headerRustOnly(name): {
+    if name == "win" or name == "network" or name == "server": return true
+    if name == "stream" or name == "stream_io" or name == "network_stream": return true
+    return false
+}
+
+func findStdDir(inputDir): {
+    envDir = env("ZERO_STD")
+    if envDir != NULL and envDir != "":
+        return envDir
+    if fileExists(joinPath(inputDir, "../std/io.rs")):
+        return joinPath(inputDir, "../std")
+    if fileExists(joinPath(inputDir, "std/io.rs")):
+        return joinPath(inputDir, "std")
+    if fileExists("std/io.rs"):
+        return "std"
+    if fileExists("../std/io.rs"):
+        return "../std"
+    if fileExists("../../std/io.rs"):
+        return "../../std"
+    if fileExists("../../../std/io.rs"):
+        return "../../../std"
+    if fileExists("../../../../std/io.rs"):
+        return "../../../../std"
+    return "std"
+}
+
+func loadImports(baseDir, imports, funcs, loaded, stdBase): {
+    i = 0
+    while i < listLen(imports):
+        name = listGet(imports, i)
+        i = i + 1
+        if !headerIgnored(name):
+            if headerRustOnly(name):
+                fail("header '" + name + "' needs the Rust backend")
+            else:
+                if strEndsWith(name, ".rs"):
+                    fail("raw Rust header '" + name + "' needs the Rust backend")
+                else:
+                    path = ""
+                    if name == "math" or name == "strings" or name == "sys" or name == "sleep":
+                        path = joinPath(stdBase, name + ".zh")
+                    else:
+                        if strEndsWith(name, ".zh") or strEndsWith(name, ".zero"):
+                            path = joinPath(baseDir, name)
+                        else:
+                            path = joinPath(baseDir, name + ".zh")
+                        if !fileExists(path):
+                            alt1 = name + ".zh"
+                            if fileExists(alt1):
+                                path = alt1
+                            else:
+                                alt2 = name + ".zero"
+                                if fileExists(alt2):
+                                    path = alt2
+                    if !fileExists(path):
+                        fail("cannot find header '" + name + "'")
+                    if !listHas(loaded, path):
+                        listPush(loaded, path)
+                        hsrc = readFile(path)
+                        if hsrc == NULL:
+                            fail("cannot read header '" + path + "'")
+                        hctx = newCtx(lex(hsrc))
+                        hprog = parseProgram(hctx)
+                        himports = listGet(hprog, 0)
+                        hfuncs = listGet(hprog, 1)
+                        j = 0
+                        while j < listLen(hfuncs):
+                            hf = listGet(hfuncs, j)
+                            if listGet(hf, 0) != "main":
+                                listPush(funcs, hf)
+                            j = j + 1
+                        loadImports(dirName(path), himports, funcs, loaded, stdBase)
+}
+
+func compileProgram(prog, inputPath): {
+    imports = listGet(prog, 0)
+    funcs = listGet(prog, 1)
+    tops = listGet(prog, 2)
     hasMain = 0
     i = 0
     while i < listLen(funcs):
@@ -1227,14 +1961,35 @@ func compileProgram(prog): {
                 fail("func main must take no parameters")
             hasMain = 1
         i = i + 1
-    if hasMain == 0:
-        fail("missing func main()")
-    st = newEmitter()
+    if listLen(tops) > 0 and hasMain == 1:
+        fail("the entry point is top-level code; remove 'func main'")
+    if listLen(tops) == 0 and hasMain == 0:
+        fail("missing func main() or top-level statements")
+    inDir = dirName(inputPath)
+    allFuncs = listNew()
     i = 0
     while i < listLen(funcs):
-        eFunction(st, listGet(funcs, i))
+        listPush(allFuncs, listGet(funcs, i))
         i = i + 1
-    eMainWrapper(st)
+    loaded = listNew()
+    loadImports(inDir, imports, allFuncs, loaded, findStdDir(inDir))
+    st = newEmitter()
+    fnames = listGet(st, 13)
+    farities = listGet(st, 14)
+    i = 0
+    while i < listLen(allFuncs):
+        fnode = listGet(allFuncs, i)
+        listPush(fnames, listGet(fnode, 0))
+        listPush(farities, listLen(listGet(fnode, 1)))
+        i = i + 1
+    i = 0
+    while i < listLen(allFuncs):
+        eFunction(st, listGet(allFuncs, i))
+        i = i + 1
+    if listLen(tops) > 0:
+        eMainTop(st, tops)
+    else:
+        eMainWrapper(st)
     out = sbNew()
     ePrelude(out)
     sbAppend(out, "\n")
@@ -1259,7 +2014,7 @@ func main(): {
     tokens = lex(src)
     ctx = newCtx(tokens)
     prog = parseProgram(ctx)
-    ir = compileProgram(prog)
+    ir = compileProgram(prog, inPath)
     ok = writeFile(outPath, ir)
     if ok != true:
         eprint("error: cannot write " + outPath + "\n")

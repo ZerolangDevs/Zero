@@ -101,12 +101,16 @@ catch e:
 
 ## 自举
 
-第一个自举里程碑位于 [`bootstrap/compiler.zero`](bootstrap/compiler.zero)——一个完全用 Zero 编写的编译器子集：
-单文件内实现字节级词法分析、缩进敏感语法分析和文本 LLVM IR 发射。
+自举的 LLVM 后端编译器位于 [`bootstrap/compiler.zero`](bootstrap/compiler.zero)：单文件内用 Zero 实现字节级词法、
+缩进敏感语法、头文件加载、静态检查与文本 LLVM IR 发射，覆盖完整的 LLVM 核心语言——顶层入口或
+`func main()`、函数与可选类型标注（运行时校验）、`if`/`else_if`/`else`、`while`、普通与流式 `for` 范围、
+`each`、`switch`、`break`/`continue`、浮点数、`type_to`、`<const>` 约束、`+<path>` 路径拼接、标准头文件
+（`math`/`strings`/`sys`/`sleep`/`io`）与相对 `.zh` 头文件。
 
 Rust 实现的 `zero` 编译器先构建出 stage 1；stage 1 编译自身源码得到 stage-2 IR，再由 `clang` 编译出
 stage 2；stage 2 再编译同一份源码，得到的 stage-3 IR 与 stage-2 逐字节一致（`stage2.ll == stage3.ll`），
-即经典的自举不动点。
+即经典的自举不动点。`try/catch`、io 流、`call_rust`/lowlevel、`win`/`network`/`server` 仍由 Rust 后端负责，
+自举编译器会对它们明确提示需要 Rust 后端。
 
 - 自举运行时内建：`import boot`（动态列表、字符串构建器、文件 I/O、`argv`、UTF-8 辅助），由 `runtime.c` 实现。
 - 自举编译器编译的示例：[`bootstrap/examples/hello.zero`](bootstrap/examples/hello.zero)。
@@ -246,14 +250,15 @@ std/
 examples/            可运行示例（hello_zero、func_typed、control_demo……）
 bootstrap/           自举里程碑
   compiler.zero      用 Zero 编写的自举编译器子集
-  examples/          由自举编译器编译的示例
+  examples/          由自举编译器编译的 hello.zero + tour.zero
   README.md          自举指南、支持子集、路线图
 ```
 
 ## 路线图
 
-- 自举：让 `bootstrap/compiler.zero` 逐步补齐完整语言特性（顶层语句入口、`else_if`、`each`、`switch`、
-  `try` / `catch`、浮点数、头文件加载、诊断），最终替换 Rust 实现的编译器用于日常构建。
+- 自举：为 Rust 专属特性（`try/catch`、io 流、`call_rust`/lowlevel、`win`/`network`/`server`）补齐 Rust 后端代码生成，
+  加入内置 `clang`/`rustc` 驱动与 CLI 模式（`-o1..-o3`、`--target`、`-rust`、`-wasm`、`-errors`、`fmt`）、完整诊断
+  与整数快速路径，随后在正常 LLVM 构建中替换 Rust 宿主编译器。
 - 模块系统、增量编译、编辑器工具链。以上都还没有排期——它们只是一些想法清单，欢迎贡献。
 
 ## 许可证

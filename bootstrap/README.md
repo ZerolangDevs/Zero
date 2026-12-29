@@ -1,100 +1,125 @@
 # Zero Bootstrapping
 
-`bootstrap/compiler.zero` is the first **self-hosted compiler subset of Zero**, written in Zero itself.
-It is compiled by the Rust-hosted `zero` compiler (stage 1), then recompiles its own source into a new
-compiler (stage 2), which again produces the exact same LLVM IR (stage 3) — the classic bootstrap fixpoint:
+`bootstrap/compiler.zero` is a **self-hosted Zero compiler for the complete LLVM-backend language**,
+written in Zero itself. The Rust-hosted `zero` compiler builds stage 1; stage 1 compiles its own
+source into stage-2 LLVM IR, `clang` links stage 2 against `runtime.c`, and stage 2 compiles the same
+source again. Stage-2 and stage-3 IR are byte-identical — the classic bootstrap fixpoint:
 
 ```text
-stage1.ll  (Rust zero's LLVM backend compiles compiler.zero)
-   │  clang
-   ▼
-stage1.exe ── compiles compiler.zero ──▶ stage2.ll
-   │  clang
-   ▼
-stage2.exe ── compiles compiler.zero ──▶ stage3.ll
+compiler.zero ── Rust zero (LLVM backend) ──▶ stage1
+stage1 ── compiles compiler.zero ──▶ stage2.ll ── clang + runtime.c ──▶ stage2
+stage2 ── compiles compiler.zero ──▶ stage3.ll
 stage2.ll == stage3.ll  ✅
 ```
 
+The same self-hosted compiler also compiles `bootstrap/examples/tour.zero` (standard headers,
+ranges, `each`, `switch`, `else_if`, floats, `const`, path join), all LLVM-capable programs in
+`examples/`, and — through the fixpoint test — itself.
+
 ## Architecture
 
-`bootstrap/compiler.zero` is intentionally a single self-contained file (so it does not need header
-loading yet) with three layers:
+`bootstrap/compiler.zero` is intentionally a single self-contained file:
 
 1. **Lexer** — byte-oriented tokenizer with line/column tracking, `//` comments, UTF-8 tolerant
-   strings, escape decoding, and position metadata for indentation blocks.
-2. **Parser** — recursive-descent statements + precedence-climbing expressions. The AST is stored
-   in plain dynamic lists (no structs yet): `[kind, field, ...]`.
-3. **LLVM IR emitter** — builds textual LLVM IR (opaque pointers, LLVM 15+) with
-   `StringBuilder`s and calls the C runtime (`crates/zeroc-llvm/src/runtime.c`) for boxed `ZVal`
-   operations, `print`, lists, file I/O and CLI arguments.
+   strings, escape decoding, integers, decimal floats and the `+<path>` operator.
+2. **Parser** — indentation-aware recursive-descent statements plus precedence-climbing
+   expressions. The AST is stored in plain dynamic lists: `[kind, field, ...]`.
+3. **Header loader** — resolves `import` recursively: builtins (`control` / `boot` / `io`),
+   the Zero standard headers (`math` / `strings` / `sys` / `sleep`), and relative `.zh` / `.zero`
+   headers, with include deduplication. `lowlevel_*` runtime names are bound directly to `runtime.c`.
+4. **Emitter & checks** — builds textual LLVM IR with `StringBuilder`s; enforces `const`,
+   block/loop-variable scoping and function existence/arity, and emits `zero_check_type` for typed
+   parameters / return values. Rust-backend-only constructs report a clear "needs the Rust backend"
+   error.
 
-The compiler source uses `import boot`, a runtime-only standard header registered by
-`zeroc-scope`/`zeroc-import`, and implemented by the LLVM backend with these builtins:
+The compiler uses `import boot`, a runtime-only standard header registered by
+`zeroc-scope` / `zeroc-import` and implemented by the LLVM backend:
 
-- CLI / files: `argCount()`, `argAt(i)`, `readFile(path)`, `writeFile(path, text)`, `eprint(text)`, `exitProcess(code)`
-- Dynamic lists (integer handles): `listNew()`, `listPush(l, v)`, `listLen(l)`, `listGet(l, i)`, `listSet(l, i, v)`, `listPop(l)`
-- String builders (integer handles): `sbNew()`, `sbAppend(sb, s)`, `sbAppendInt(sb, n)`, `sbFinish(sb)`
-- Strings / UTF-8: `strLen`, `strCharAt`, `strSubstr`, `strIndexOf`, `charCodeAt`, `chr`, `byteLen`, `byteAt`, `byteSubstr`
+- CLI / files / paths: `argCount()`, `argAt(i)`, `readFile`, `writeFile`, `eprint`, `exitProcess`,
+  `env`, `fileExists`, `currentDir`, `pathJoin`, `formatPath`, `userPath`, `runCommand`
+- Lists / maps (integer handles): `listNew` / `listPush` / `listLen` / `listGet` / `listSet` /
+  `listPop`, `mapNew` / `mapSet` / `mapGet` / `mapHas` / `mapDel` / `mapLen`
+- String builders: `sbNew`, `sbAppend`, `sbAppendInt`, `sbFinish`
+- Strings / UTF-8 / bytes: `strLen`, `strCharAt`, `strSubstr`, `strIndexOf`, `strContains`,
+  `strStartsWith`, `strEndsWith`, `strTrim`, `strUpper`, `strLower`, `strReplace`, `strRepeat`,
+  `strReverse`, `strCount`, `charCodeAt`, `chr`, `byteLen`, `byteAt`, `byteSubstr`
 
-`func main()` is called from a generated C-ABI wrapper that first stores `argc`/`argv` via
-`zero_set_args`, so stage-2 can read its input/output filenames.
+All `runtime.c` low-level math / string / sys / sleep functions (`zadd` … `zsleep`) are bound
+directly by the emitter for the Zero `.zh` standard headers.
 
-## Supported subset (current milestone)
+## Supported language (complete LLVM-backend coverage)
 
-- `import` lines are accepted and ignored (headers are not loaded yet).
-- Functions: `func name(a, b): { ... }` or single-expression bodies; optional `<type>` / `-> type`
-  annotations are parsed and ignored.
-- Statements: assignment, expression statement, `return`, `if` / `else`, `while`,
-  `for i in a..b` / `a..=b`, `break`, `continue`.
-- Expressions: integer / string / boolean / `NULL` literals, identifiers, calls, unary `-` / `!`,
-  arithmetic `+ - * / %`, comparisons, short-circuit `and` / `or`, parentheses.
-- Builtins: `print(...)` and the `boot` runtime listed above.
-- Entry point: **must define `func main()` with zero parameters** (the current bootstrap source
-  uses this form; top-level statements are not yet supported).
-- Everything is dynamically boxed (`ZVal`) in generated code; integer fast paths are not emitted
-  by the self-hosted emitter yet.
-- Not yet implemented: floats, `else_if`, `each`, `switch`, `try` / `catch`, user std headers,
-  top-level entry statements, `call_rust` / `lowlevel`, and the Rust backend for `import boot`.
+- **Entry point**: top-level statements, or zero-argument `func main()` (not both).
+- **Functions**: `func name(a, b): { ... }` or single-expression bodies; optional `<type>` /
+  `-> type` annotations (`int` / `float` / `string` / `bool` / `any`), with runtime type checks
+  emitted for typed parameters and returns.
+- **Variables**: dynamic assignment, compound `+=` / `-=` / `*=`, `<const>` declarations
+  (reassignment rejected), lexical block and loop-variable shadowing.
+- **Control flow**: `if` / `else_if` / `else`, `while`, `for i in a..b` / `a..=b`, fluent ranges
+  `from(...).to(...).step(...)` (calls in any order, `from` default 0, `step` default 1), `each`
+  over int ranges and strings, `switch` / `case` / `default`, `break`, `continue`, `return`,
+  `scope highlevel { ... }`.
+- **Expressions**: integer, float, string (escapes), boolean and `NULL` literals; identifiers;
+  calls; unary `-` / `!`; `+ - * / %`; comparisons; short-circuit `and` / `or`; parentheses;
+  `type_to<int|float|string|bool>(x)`; the `+<path>` path-join operator.
+- **I/O & std headers**: `print`, `input`, `input_s`; `import math` / `strings` / `sys` / `sleep`
+  load the real `std/*.zh` headers; relative `.zh` headers are loaded recursively.
+- **Errors caught by the self-hosted compiler**: unknown variable, unknown function or wrong
+  arity, `const` reassignment, unknown type, missing headers/entry, runtime type mismatches
+  (through `zero_check_type`).
+- **Not supported by design in LLVM IR** (report "needs the Rust backend"): `try` / `catch`,
+  `io` streams (`set_stream` / `streaming` / `stop_streaming`), `call_rust` / `scope lowlevel`,
+  and `win` / `network` / `server`.
+- **Still pending for a drop-in replacement**: built-in driver (invoke `clang` / `rustc` /
+  `cargo`, `-o1..-o3`, `--target`, `-llvm`, `-rust`, `-wasm`), `-errors` / `fmt`, Rust-backend
+  code generation for the Rust-only constructs above, and the Rust-hosted emitter's integer fast paths.
+- Generated code is dynamically boxed (`ZVal`); the self-hosted emitter does not yet emit the
+  integer unboxing fast paths.
 
 ## Run it yourself
 
-Requirements: the Rust toolchain, a built `zero` binary and `clang` available on `PATH`.
-(On Windows use `zero.exe`, `compiler.exe`, etc.; on Unix add `-lm` when invoking clang.)
+Requirements: Rust toolchain, a built `zero` binary, and `clang` on `PATH`.
 
 ```bash
 cargo build --release --bin zero
 
-# stage 1: Rust-hosted zero compiles the bootstrap compiler (writes compiler.ll + stage1)
+# stage 1: Rust-hosted zero builds the self-hosted compiler
 ./target/release/zero bootstrap/compiler.zero -o bootstrap/stage1
 
-# stage 2: the bootstrap compiler compiles its own source
+# stage 2: stage 1 compiles its own source
 ./bootstrap/stage1 bootstrap/compiler.zero bootstrap/stage2.ll
 clang -O2 bootstrap/stage2.ll crates/zeroc-llvm/src/runtime.c -lm -o bootstrap/stage2
 
-# stage 3: check the fixpoint (stage2.ll and stage3.ll must be byte-identical)
+# stage 3: check the fixpoint (must be byte-identical)
 ./bootstrap/stage2 bootstrap/compiler.zero bootstrap/stage3.ll
 cmp bootstrap/stage2.ll bootstrap/stage3.ll
 
-# compile a sample with the self-hosted compiler
-./bootstrap/stage2 bootstrap/examples/hello.zero bootstrap/hello.ll
-clang -O2 bootstrap/hello.ll crates/zeroc-llvm/src/runtime.c -lm -o bootstrap/hello
-./bootstrap/hello        # Hello, Zero! sum=45
+# feature tour (std headers, ranges, each, switch, else_if, floats, const, path join)
+./bootstrap/stage2 bootstrap/examples/tour.zero bootstrap/tour.ll
+clang -O2 bootstrap/tour.ll crates/zeroc-llvm/src/runtime.c -lm -o bootstrap/tour
+./bootstrap/tour
 ```
 
-On Windows use `zero.exe` / `stage1.exe` / `stage2.exe` and drop `-lm` (MSVC CRT includes math).
-Plain `clang` links the generated IR without requiring `lld`. The repository test suite covers
-this automatically:
+On Windows use `zero.exe` / `stage1.exe` / `stage2.exe` and drop `-lm` (the MSVC CRT provides
+math). Set `ZERO_STD` if the compiler is run outside the repository layout. Plain `clang` links
+the emitted IR; no special linker flags are required.
+
+The repository test suite covers the fixpoint, the `hello.zero` sample, `tour.zero`, relative
+`.zh` header loading and `const` rejection automatically:
 
 ```bash
 cargo test -p zeroc-llvm --test selfhost
 ```
 
-## Roadmap to full self-hosting
+## From self-hosting to a drop-in compiler
 
-1. Cover the remaining syntax (`else_if`, `each`, `switch`, `try` / `catch`, top-level entry).
-2. Load headers and relative imports in the bootstrap parser so it can consume the standard library.
-3. Add diagnostics with source spans and exit codes matching the Rust-hosted compiler.
-4. Teach the emitter the integer fast paths and `-o1/-o2/-o3` behavior.
-5. Reach feature parity so the self-hosted compiler can replace `zero` for normal builds, while
-   keeping the Rust-hosted implementation as the bootstrap seed and the Rust backend for
-   `call_rust` / `win` / `network` / `server` features.
+1. **Rust-backend output**: emit Rust source (or an equivalent backend) for `try` / `catch`,
+   streams, `call_rust` / `lowlevel`, and `win` / `network` / `server`.
+2. **Driver & CLI**: native builds by invoking `clang`, `-llvm` / `-rust` / `-wasm`, `-o`, the
+   `-o1`/`-o2`/`-o3` tiers and `--target`.
+3. **Diagnostics**: full static scope/type checking with the `errors = [...]` /
+   `<name>.scope = [line.index, ...]` format, plus `-errors` and `fmt`.
+4. **Optimizations**: emit the integer unboxing fast paths, LTO runtime and reduced binary size
+   from the self-hosted emitter.
+5. **Replace the Rust host** once the self-hosted compiler passes parity across the example/test
+   corpus; keep the Rust implementation as the bootstrap seed.
