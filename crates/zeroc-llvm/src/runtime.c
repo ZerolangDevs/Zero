@@ -16,6 +16,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
 #else
 #include <unistd.h>
 #endif
@@ -1230,6 +1231,178 @@ ZVal *zero_boot_byte_substr(const ZVal *s, const ZVal *start, const ZVal *len) {
     int64_t l = len->u.i < 0 ? 0 : len->u.i;
     if (st + l > s->u.s.n) l = s->u.s.n - st;
     return zero_str(s->u.s.p + st, l);
+}
+
+/* ---- bootstrap maps / environment / paths ---- */
+
+ZVal *zero_boot_env(const ZVal *name) {
+    const char *n = zv_cstr(name);
+    const char *v = getenv(n);
+    if (!v) return zero_nil();
+    return zero_str(v, (int64_t)strlen(v));
+}
+
+ZVal *zero_boot_file_exists(const ZVal *path) {
+    if (!path || path->tag != ZV_STR) return zero_bool(0);
+    char *p = zv_boot_path(path);
+    FILE *f = fopen(p, "rb");
+    if (!f) return zero_bool(0);
+    fclose(f);
+    return zero_bool(1);
+}
+
+ZVal *zero_boot_current_dir(void) {
+    char buf[4096];
+#ifdef _WIN32
+    if (!_getcwd(buf, (int)sizeof buf)) return zero_nil();
+#else
+    if (!getcwd(buf, sizeof buf)) return zero_nil();
+#endif
+    return zero_str(buf, (int64_t)strlen(buf));
+}
+
+typedef struct {
+    char *key;
+    ZVal *val;
+    int state; /* 0 empty, 1 used, 2 deleted */
+} ZBootMapEntry;
+
+typedef struct {
+    ZBootMapEntry *entries;
+    size_t cap;
+    size_t len;
+} ZBootMap;
+
+static ZBootMap **zv_boot_maps = NULL;
+static size_t zv_boot_maps_len = 0;
+static size_t zv_boot_maps_cap = 0;
+
+static uint64_t zv_boot_hash(const char *s, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static ZBootMap *zv_boot_map_ref(const ZVal *handle) {
+    if (!handle || handle->tag != ZV_INT) return NULL;
+    int64_t h = handle->u.i;
+    if (h < 1 || (size_t)h > zv_boot_maps_len) return NULL;
+    return zv_boot_maps[h - 1];
+}
+
+ZVal *zero_boot_map_new(void) {
+    if (zv_boot_maps_len == zv_boot_maps_cap) {
+        size_t cap = zv_boot_maps_cap ? zv_boot_maps_cap * 2 : 16;
+        ZBootMap **nm = (ZBootMap **)realloc(zv_boot_maps, cap * sizeof(ZBootMap *));
+        if (!nm) return zero_nil();
+        zv_boot_maps = nm;
+        zv_boot_maps_cap = cap;
+    }
+    ZBootMap *m = (ZBootMap *)calloc(1, sizeof(ZBootMap));
+    if (!m) return zero_nil();
+    zv_boot_maps[zv_boot_maps_len++] = m;
+    return zero_int((int64_t)zv_boot_maps_len);
+}
+
+static void zv_boot_map_rehash(ZBootMap *m, size_t newcap) {
+    ZBootMapEntry *ne = (ZBootMapEntry *)calloc(newcap, sizeof(ZBootMapEntry));
+    if (!ne) return;
+    ZBootMapEntry *old = m->entries;
+    size_t oldcap = m->cap;
+    m->entries = ne;
+    m->cap = newcap;
+    m->len = 0;
+    for (size_t i = 0; i < oldcap; i++) {
+        if (!old || old[i].state != 1) continue;
+        size_t mask = newcap - 1;
+        const char *key = old[i].key;
+        size_t klen = strlen(key);
+        size_t pos = (size_t)(zv_boot_hash(key, klen) & mask);
+        while (ne[pos].state == 1) pos = (pos + 1) & mask;
+        ne[pos] = old[i];
+        ne[pos].state = 1;
+        m->len++;
+    }
+    free(old);
+}
+
+static ZBootMapEntry *zv_boot_map_find(ZBootMap *m, const char *key, size_t klen) {
+    if (!m || m->cap == 0) return NULL;
+    size_t mask = m->cap - 1;
+    size_t pos = (size_t)(zv_boot_hash(key, klen) & mask);
+    while (m->entries[pos].state != 0) {
+        if (m->entries[pos].state == 1 && strlen(m->entries[pos].key) == klen
+            && memcmp(m->entries[pos].key, key, klen) == 0) {
+            return &m->entries[pos];
+        }
+        pos = (pos + 1) & mask;
+    }
+    return NULL;
+}
+
+ZVal *zero_boot_map_set(const ZVal *h, const ZVal *keyv, const ZVal *val) {
+    ZBootMap *m = zv_boot_map_ref(h);
+    if (!m) return zero_nil();
+    const char *key = zv_cstr(keyv);
+    size_t klen = strlen(key);
+    if (m->cap == 0 || (m->len + 1) * 10 >= m->cap * 7) {
+        size_t newcap = m->cap ? m->cap * 2 : 16;
+        zv_boot_map_rehash(m, newcap);
+    }
+    if (!m->entries || m->cap == 0) return zero_nil();
+    size_t mask = m->cap - 1;
+    size_t pos = (size_t)(zv_boot_hash(key, klen) & mask);
+    size_t first_del = (size_t)-1;
+    while (m->entries[pos].state != 0) {
+        if (m->entries[pos].state == 1 && strlen(m->entries[pos].key) == klen
+            && memcmp(m->entries[pos].key, key, klen) == 0) {
+            m->entries[pos].val = val ? (ZVal *)val : zero_nil();
+            return zero_nil();
+        }
+        if (m->entries[pos].state == 2 && first_del == (size_t)-1) first_del = pos;
+        pos = (pos + 1) & mask;
+    }
+    if (first_del != (size_t)-1) pos = first_del;
+    m->entries[pos].key = zv_strdup_n(key, (int64_t)klen);
+    m->entries[pos].val = val ? (ZVal *)val : zero_nil();
+    m->entries[pos].state = 1;
+    m->len++;
+    return zero_nil();
+}
+
+ZVal *zero_boot_map_get(const ZVal *h, const ZVal *keyv) {
+    ZBootMap *m = zv_boot_map_ref(h);
+    if (!m) return zero_nil();
+    const char *key = zv_cstr(keyv);
+    ZBootMapEntry *e = zv_boot_map_find(m, key, strlen(key));
+    return e && e->val ? e->val : zero_nil();
+}
+
+ZVal *zero_boot_map_has(const ZVal *h, const ZVal *keyv) {
+    ZBootMap *m = zv_boot_map_ref(h);
+    if (!m) return zero_bool(0);
+    const char *key = zv_cstr(keyv);
+    return zero_bool(zv_boot_map_find(m, key, strlen(key)) != NULL);
+}
+
+ZVal *zero_boot_map_del(const ZVal *h, const ZVal *keyv) {
+    ZBootMap *m = zv_boot_map_ref(h);
+    if (!m) return zero_bool(0);
+    const char *key = zv_cstr(keyv);
+    ZBootMapEntry *e = zv_boot_map_find(m, key, strlen(key));
+    if (!e) return zero_bool(0);
+    e->state = 2;
+    e->val = NULL;
+    if (m->len > 0) m->len--;
+    return zero_bool(1);
+}
+
+ZVal *zero_boot_map_len(const ZVal *h) {
+    ZBootMap *m = zv_boot_map_ref(h);
+    return zero_int(m ? (int64_t)m->len : 0);
 }
 
 /* ---- lowlevel_sys ---- */

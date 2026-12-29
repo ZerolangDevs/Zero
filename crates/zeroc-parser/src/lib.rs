@@ -354,20 +354,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if(&mut self) -> Result<Stmt, CompileError> {
-        self.next()?; // 'if'
+        let kw = self.next()?; // 'if'
+        let if_indent = self.line_indent(kw.span.start);
         let cond = self.parse_expr()?;
         self.expect(&TokKind::Colon)?;
         let then = self.parse_control_body()?;
         let mut else_ifs = Vec::new();
         let mut else_branch = None;
         loop {
-            if self.at(&TokKind::ElseIf)? {
+            let next_start = self.peek()?.span.start;
+            let same_indent = self.line_indent(next_start) == if_indent;
+            if same_indent && self.at(&TokKind::ElseIf)? {
                 self.next()?;
                 let econd = self.parse_expr()?;
                 self.expect(&TokKind::Colon)?;
                 let ebody = self.parse_control_body()?;
                 else_ifs.push((econd, ebody));
-            } else if self.at(&TokKind::Else)? {
+            } else if same_indent && self.at(&TokKind::Else)? {
                 self.next()?;
                 self.expect(&TokKind::Colon)?;
                 let ebody = self.parse_control_body()?;
@@ -1683,5 +1686,45 @@ mod tests {
         };
         assert!(matches!(inner[0], Stmt::Break { .. }));
         assert!(matches!(inner[1], Stmt::Continue { .. }));
+    }
+
+    #[test]
+    fn else_binds_by_indentation() {
+        let prog = parse(
+            "import control\nfunc main(): {\n    a = 1\n    if a == 1:\n        if a == 2:\n            a = 3\n    else:\n        a = 4\n}\n",
+            "test.zero",
+        )
+        .unwrap();
+        let Some(Item::Function(f)) = prog
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Function(fn_) if fn_.name == "main"))
+        else {
+            panic!("expected function");
+        };
+        let Block::Stmts(stmts) = &f.body else {
+            panic!("expected stmts");
+        };
+        let Stmt::If {
+            then, else_branch, ..
+        } = &stmts[1]
+        else {
+            panic!("expected outer if");
+        };
+        assert!(else_branch.is_some(), "outer if must own the else branch");
+        let Block::Stmts(then_stmts) = then else {
+            panic!("expected then block");
+        };
+        let Stmt::If {
+            else_branch: inner_else,
+            ..
+        } = &then_stmts[0]
+        else {
+            panic!("expected inner if");
+        };
+        assert!(
+            inner_else.is_none(),
+            "inner if must not steal the outer else"
+        );
     }
 }

@@ -196,6 +196,15 @@ declare ptr @zero_boot_chr(ptr)
 declare ptr @zero_boot_byte_len(ptr)
 declare ptr @zero_boot_byte_at(ptr, ptr)
 declare ptr @zero_boot_byte_substr(ptr, ptr, ptr)
+declare ptr @zero_boot_env(ptr)
+declare ptr @zero_boot_file_exists(ptr)
+declare ptr @zero_boot_current_dir()
+declare ptr @zero_boot_map_new()
+declare ptr @zero_boot_map_set(ptr, ptr, ptr)
+declare ptr @zero_boot_map_get(ptr, ptr)
+declare ptr @zero_boot_map_has(ptr, ptr)
+declare ptr @zero_boot_map_del(ptr, ptr)
+declare ptr @zero_boot_map_len(ptr)
 ";
 
 /// Generate an LLVM IR module for `prog` (plus all Zero header functions)
@@ -3087,6 +3096,95 @@ print("{} {} {}\n", check(3, 1), check(1, 3), check(2, 2))
 "#;
         if let Some(out) = run_program("logic_branch_rhs", src) {
             assert_eq!(out, "true true false");
+        }
+    }
+
+    #[test]
+    fn boot_maps_strings_and_paths_work_end_to_end() {
+        let src = r#"import boot
+import io
+
+func main(): {
+    m = mapNew()
+    mapSet(m, "a", 1)
+    mapSet(m, "b", "two")
+    mapSet(m, "a", 9)
+    before = mapLen(m)
+    had = mapHas(m, "b")
+    removed = mapDel(m, "b")
+    after = mapLen(m)
+    sb = sbNew()
+    sbAppendInt(sb, mapGet(m, "a"))
+    sbAppend(sb, "-")
+    sbAppend(sb, mapGet(m, "missing"))
+    sbAppend(sb, "-")
+    sbAppendInt(sb, before)
+    sbAppend(sb, "-")
+    sbAppendInt(sb, after)
+    sbAppend(sb, "-")
+    sbAppend(sb, had)
+    sbAppend(sb, "-")
+    sbAppend(sb, removed)
+    writeFile("exists_probe.txt", "ok")
+    print("{} {} {} {} {} {}\n", sbFinish(sb), strContains("hello", "ell"), strStartsWith("hello", "he"), strEndsWith("hello", "lo"), strUpper(strTrim("  hi  ")), pathJoin("a", "b"))
+    print("{} {} {} {} {} {} {}\n", strReplace("a-b-c", "-", "+"), strReverse("abc"), strCount("banana", "na"), strRepeat("ab", 2), fileExists("exists_probe.txt"), strLen(currentDir()) > 0, env("__ZERO_MISSING_ENV__") == NULL)
+}
+"#;
+        if let Some(out) = run_program("boot_maps_paths", src) {
+            let sep = std::path::MAIN_SEPARATOR;
+            let expected = format!(
+                "9-nil-2-1-true-true true true true HI a{sep}b\na+b+c cba 2 abab true true true"
+            );
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn core_language_features_work_in_llvm_backend() {
+        let src = r#"import io
+import control
+
+func classify(x): {
+    if x < 0:
+        return "neg"
+    else_if x == 0:
+        return "zero"
+    else:
+        return "pos"
+}
+
+func main(): {
+    for i in from(0).to(6).step(2):
+        print("{} ", i)
+    print("\n")
+    for j in from(5).to(0).step(-1):
+        print("{} ", j)
+    print("\n")
+    each c in "Zero":
+        print("[{}]", c)
+    print("\n")
+    each k in 3:
+        print("{}", k)
+    print("\n")
+    x = 2
+    switch x:
+        case 1:
+            print("one\n")
+        case 2:
+            print("two\n")
+        default:
+            print("other\n")
+    print("{} {} {}\n", classify(-1), classify(0), classify(2))
+    print("{} {} {}\n", type_to<int>("42"), type_to<string>(3.5), type_to<bool>(0))
+    f = 1.5 + 2.25
+    print("{} {}\n", f, f > 3)
+}
+"#;
+        if let Some(out) = run_program("core_features", src) {
+            assert_eq!(
+                out,
+                "0 2 4 \n5 4 3 2 1 \n[Z][e][r][o]\n012\ntwo\nneg zero pos\n42 3.5 false\n3.75 true"
+            );
         }
     }
 }
