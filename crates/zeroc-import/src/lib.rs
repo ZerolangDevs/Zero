@@ -20,7 +20,7 @@ pub use zeroc_scope as scope;
 
 use crate::ast::{Function, Item, Program};
 use crate::diag::CompileError;
-use crate::scope::{FnInfo, IO_FUNCTIONS};
+use crate::scope::{FnInfo, BOOT_FUNCTIONS, IO_FUNCTIONS};
 
 /// Standard library dependency chain: io -> stream_io -> stream.
 mod stdlib;
@@ -32,6 +32,8 @@ pub struct Loader {
     root_dir: PathBuf,
     /// True once `import io` has been seen: the IO API becomes available.
     pub io_imported: bool,
+    /// True once `import boot` has been seen: self-host runtime builtins are available.
+    pub boot_imported: bool,
     /// True once `import sys` has been seen: the `+<path>` path-join
     /// operator becomes available.
     pub sys_imported: bool,
@@ -61,6 +63,7 @@ impl Loader {
         Loader {
             root_dir: root_dir.to_path_buf(),
             io_imported: false,
+            boot_imported: false,
             sys_imported: false,
             win_imported: false,
             net_imported: false,
@@ -174,6 +177,18 @@ impl Loader {
         for imp in imports {
             // 0. control-flow library: pure syntax, enabled by the parser
             if imp.name == "control" {
+                continue;
+            }
+
+            // 0b. bootstrap runtime library: functions backed by runtime.c
+            if imp.name == "boot" {
+                self.boot_imported = true;
+                for (name, arity, _) in BOOT_FUNCTIONS {
+                    self.functions.entry(name.to_string()).or_insert(FnInfo {
+                        arity: Some(*arity),
+                        params: Vec::new(),
+                    });
+                }
                 continue;
             }
 

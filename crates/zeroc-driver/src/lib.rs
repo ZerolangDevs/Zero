@@ -374,7 +374,7 @@ mod tests {
         let a = analyze(&path).unwrap();
         assert!(!emit_rust(&a).is_empty());
         let ir = emit_llvm(&a).unwrap().ir;
-        assert!(ir.contains("define i32 @main()"));
+        assert!(ir.contains("define i32 @main(i32 %argc, ptr %argv)"));
         assert!(ir.contains("call ptr @zero_add"));
         let _ = std::fs::remove_file(&path);
     }

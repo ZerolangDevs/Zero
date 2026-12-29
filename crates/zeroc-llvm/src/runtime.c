@@ -921,6 +921,317 @@ ZVal *zcount(const ZVal *a, const ZVal *b) {
     return zero_int(count);
 }
 
+/* ---- bootstrap runtime (self-hosted compiler support) ---- */
+
+static int zv_boot_argc = 0;
+static char **zv_boot_argv = NULL;
+
+void zero_set_args(int argc, char **argv) {
+    zv_boot_argc = argc;
+    zv_boot_argv = argv;
+}
+
+ZVal *zero_boot_argc(void) {
+    return zero_int(zv_boot_argc > 1 ? (int64_t)(zv_boot_argc - 1) : 0);
+}
+
+ZVal *zero_boot_arg(const ZVal *idx) {
+    int64_t i = (idx && idx->tag == ZV_INT) ? idx->u.i : 0;
+    if (i < 0 || !zv_boot_argv || i + 1 >= zv_boot_argc) return zero_str("", 0);
+    const char *s = zv_boot_argv[i + 1];
+    return zero_str(s ? s : "", (int64_t)(s ? strlen(s) : 0));
+}
+
+static char *zv_boot_path(const ZVal *v) {
+    if (!v || v->tag != ZV_STR) return zv_strdup_n("", 0);
+    return zv_strdup_n(v->u.s.p, v->u.s.n);
+}
+
+ZVal *zero_boot_read_file(const ZVal *path) {
+    char *p = zv_boot_path(path);
+    FILE *f = fopen(p, "rb");
+    if (!f) return zero_nil();
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return zero_nil();
+    }
+    long sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return zero_nil();
+    }
+    rewind(f);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return zero_nil();
+    }
+    size_t n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[n] = '\0';
+    ZVal *r = zero_str(buf, (int64_t)n);
+    free(buf);
+    return r;
+}
+
+ZVal *zero_boot_write_file(const ZVal *path, const ZVal *text) {
+    if (!path || path->tag != ZV_STR) return zero_bool(0);
+    char *p = zv_boot_path(path);
+    FILE *f = fopen(p, "wb");
+    if (!f) return zero_bool(0);
+    int ok = 1;
+    if (text && text->tag == ZV_STR) {
+        if (text->u.s.n > 0
+            && fwrite(text->u.s.p, 1, (size_t)text->u.s.n, f) != (size_t)text->u.s.n) {
+            ok = 0;
+        }
+    } else {
+        const char *s = zv_cstr(text);
+        if (fputs(s, f) == EOF) ok = 0;
+    }
+    if (fclose(f) != 0) ok = 0;
+    return zero_bool(ok);
+}
+
+ZVal *zero_boot_exit(const ZVal *code) {
+    int c = (code && code->tag == ZV_INT) ? (int)code->u.i : 1;
+    exit(c);
+    return zero_nil();
+}
+
+ZVal *zero_boot_eprint(const ZVal *v) {
+    if (v && v->tag == ZV_STR) {
+        if (v->u.s.n > 0) fwrite(v->u.s.p, 1, (size_t)v->u.s.n, stderr);
+    } else {
+        fputs(zv_cstr(v), stderr);
+    }
+    fflush(stderr);
+    return zero_nil();
+}
+
+/* Dynamic lists returned as integer handles (1-based). */
+typedef struct {
+    ZVal **items;
+    size_t len;
+    size_t cap;
+} ZBootList;
+
+static ZBootList **zv_boot_lists = NULL;
+static size_t zv_boot_lists_len = 0;
+static size_t zv_boot_lists_cap = 0;
+
+static ZBootList *zv_boot_list_ref(const ZVal *handle) {
+    if (!handle || handle->tag != ZV_INT) return NULL;
+    int64_t h = handle->u.i;
+    if (h < 1 || (size_t)h > zv_boot_lists_len) return NULL;
+    return zv_boot_lists[h - 1];
+}
+
+ZVal *zero_boot_list_new(void) {
+    if (zv_boot_lists_len == zv_boot_lists_cap) {
+        size_t cap = zv_boot_lists_cap ? zv_boot_lists_cap * 2 : 16;
+        ZBootList **nb = (ZBootList **)realloc(zv_boot_lists, cap * sizeof(ZBootList *));
+        if (!nb) return zero_nil();
+        zv_boot_lists = nb;
+        zv_boot_lists_cap = cap;
+    }
+    ZBootList *list = (ZBootList *)calloc(1, sizeof(ZBootList));
+    if (!list) return zero_nil();
+    zv_boot_lists[zv_boot_lists_len++] = list;
+    return zero_int((int64_t)zv_boot_lists_len);
+}
+
+ZVal *zero_boot_list_push(const ZVal *h, const ZVal *v) {
+    ZBootList *list = zv_boot_list_ref(h);
+    if (!list) return zero_nil();
+    if (list->len == list->cap) {
+        size_t cap = list->cap ? list->cap * 2 : 8;
+        ZVal **ni = (ZVal **)realloc(list->items, cap * sizeof(ZVal *));
+        if (!ni) return zero_nil();
+        list->items = ni;
+        list->cap = cap;
+    }
+    list->items[list->len++] = v ? (ZVal *)v : zero_nil();
+    return zero_nil();
+}
+
+ZVal *zero_boot_list_len(const ZVal *h) {
+    ZBootList *list = zv_boot_list_ref(h);
+    return zero_int(list ? (int64_t)list->len : 0);
+}
+
+ZVal *zero_boot_list_get(const ZVal *h, const ZVal *idx) {
+    ZBootList *list = zv_boot_list_ref(h);
+    int64_t i = (idx && idx->tag == ZV_INT) ? idx->u.i : -1;
+    if (!list || i < 0 || (size_t)i >= list->len) return zero_nil();
+    return list->items[i] ? list->items[i] : zero_nil();
+}
+
+ZVal *zero_boot_list_set(const ZVal *h, const ZVal *idx, const ZVal *v) {
+    ZBootList *list = zv_boot_list_ref(h);
+    int64_t i = (idx && idx->tag == ZV_INT) ? idx->u.i : -1;
+    if (list && i >= 0 && (size_t)i < list->len) {
+        list->items[i] = v ? (ZVal *)v : zero_nil();
+    }
+    return zero_nil();
+}
+
+ZVal *zero_boot_list_pop(const ZVal *h) {
+    ZBootList *list = zv_boot_list_ref(h);
+    if (!list || list->len == 0) return zero_nil();
+    list->len--;
+    return list->items[list->len] ? list->items[list->len] : zero_nil();
+}
+
+/* Mutable string builders returned as integer handles (1-based). */
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} ZBootSb;
+
+static ZBootSb **zv_boot_sbs = NULL;
+static size_t zv_boot_sbs_len = 0;
+static size_t zv_boot_sbs_cap = 0;
+
+static ZBootSb *zv_boot_sb_ref(const ZVal *handle) {
+    if (!handle || handle->tag != ZV_INT) return NULL;
+    int64_t h = handle->u.i;
+    if (h < 1 || (size_t)h > zv_boot_sbs_len) return NULL;
+    return zv_boot_sbs[h - 1];
+}
+
+ZVal *zero_boot_sb_new(void) {
+    if (zv_boot_sbs_len == zv_boot_sbs_cap) {
+        size_t cap = zv_boot_sbs_cap ? zv_boot_sbs_cap * 2 : 16;
+        ZBootSb **nb = (ZBootSb **)realloc(zv_boot_sbs, cap * sizeof(ZBootSb *));
+        if (!nb) return zero_nil();
+        zv_boot_sbs = nb;
+        zv_boot_sbs_cap = cap;
+    }
+    ZBootSb *sb = (ZBootSb *)calloc(1, sizeof(ZBootSb));
+    if (!sb) return zero_nil();
+    zv_boot_sbs[zv_boot_sbs_len++] = sb;
+    return zero_int((int64_t)zv_boot_sbs_len);
+}
+
+static void zv_boot_sb_write(ZBootSb *sb, const char *p, size_t n) {
+    if (sb->len + n + 1 > sb->cap) {
+        size_t cap = sb->cap ? sb->cap : 64;
+        while (cap < sb->len + n + 1) cap *= 2;
+        char *nb = (char *)realloc(sb->buf, cap);
+        if (!nb) return;
+        sb->buf = nb;
+        sb->cap = cap;
+    }
+    if (n > 0 && p) memcpy(sb->buf + sb->len, p, n);
+    sb->len += n;
+    sb->buf[sb->len] = '\0';
+}
+
+ZVal *zero_boot_sb_append(const ZVal *h, const ZVal *v) {
+    ZBootSb *sb = zv_boot_sb_ref(h);
+    if (!sb) return zero_nil();
+    if (v && v->tag == ZV_STR) {
+        zv_boot_sb_write(sb, v->u.s.p, (size_t)v->u.s.n);
+    } else {
+        const char *s = zv_cstr(v);
+        zv_boot_sb_write(sb, s, strlen(s));
+    }
+    return zero_nil();
+}
+
+ZVal *zero_boot_sb_append_int(const ZVal *h, const ZVal *v) {
+    ZBootSb *sb = zv_boot_sb_ref(h);
+    if (!sb) return zero_nil();
+    int64_t n = 0;
+    if (v && v->tag == ZV_INT) n = v->u.i;
+    else if (v && v->tag == ZV_BOOL) n = v->u.b ? 1 : 0;
+    char tmp[32];
+    int len = snprintf(tmp, sizeof tmp, "%lld", (long long)n);
+    if (len > 0) zv_boot_sb_write(sb, tmp, (size_t)len);
+    return zero_nil();
+}
+
+ZVal *zero_boot_sb_finish(const ZVal *h) {
+    ZBootSb *sb = zv_boot_sb_ref(h);
+    if (!sb) return zero_str("", 0);
+    return zero_str(sb->buf ? sb->buf : "", (int64_t)sb->len);
+}
+
+ZVal *zero_boot_char_code_at(const ZVal *s, const ZVal *idx) {
+    if (!s || s->tag != ZV_STR || !idx || idx->tag != ZV_INT) return zero_int(-1);
+    int64_t off = zv_utf8_offset(s->u.s.p, s->u.s.n, idx->u.i);
+    if (off < 0) return zero_int(-1);
+    const unsigned char *p = (const unsigned char *)(s->u.s.p + off);
+    int step = zv_utf8_step(p, s->u.s.n - off);
+    int64_t cp = 0;
+    if (step == 1) {
+        cp = p[0];
+    } else if (step == 2) {
+        cp = ((int64_t)(p[0] & 0x1F) << 6) | (int64_t)(p[1] & 0x3F);
+    } else if (step == 3) {
+        cp = ((int64_t)(p[0] & 0x0F) << 12) | ((int64_t)(p[1] & 0x3F) << 6)
+             | (int64_t)(p[2] & 0x3F);
+    } else {
+        cp = ((int64_t)(p[0] & 0x07) << 18) | ((int64_t)(p[1] & 0x3F) << 12)
+             | ((int64_t)(p[2] & 0x3F) << 6) | (int64_t)(p[3] & 0x3F);
+    }
+    return zero_int(cp);
+}
+
+ZVal *zero_boot_chr(const ZVal *n) {
+    int64_t cp = (n && n->tag == ZV_INT) ? n->u.i : 0;
+    if (cp < 0) cp = 0;
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    char buf[4];
+    int len = 0;
+    if (cp < 0x80) {
+        buf[0] = (char)cp;
+        len = 1;
+    } else if (cp < 0x800) {
+        buf[0] = (char)(0xC0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3F));
+        len = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = (char)(0xE0 | (cp >> 12));
+        buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = (char)(0x80 | (cp & 0x3F));
+        len = 3;
+    } else {
+        buf[0] = (char)(0xF0 | (cp >> 18));
+        buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[3] = (char)(0x80 | (cp & 0x3F));
+        len = 4;
+    }
+    return zero_str(buf, len);
+}
+
+ZVal *zero_boot_byte_len(const ZVal *s) {
+    if (!s || s->tag != ZV_STR) return zero_int(0);
+    return zero_int(s->u.s.n);
+}
+
+ZVal *zero_boot_byte_at(const ZVal *s, const ZVal *idx) {
+    if (!s || s->tag != ZV_STR || !idx || idx->tag != ZV_INT) return zero_int(-1);
+    int64_t i = idx->u.i;
+    if (i < 0 || i >= s->u.s.n) return zero_int(-1);
+    return zero_int((unsigned char)s->u.s.p[i]);
+}
+
+ZVal *zero_boot_byte_substr(const ZVal *s, const ZVal *start, const ZVal *len) {
+    if (!s || s->tag != ZV_STR || !start || start->tag != ZV_INT || !len
+        || len->tag != ZV_INT) {
+        return zero_str("", 0);
+    }
+    int64_t st = start->u.i < 0 ? 0 : start->u.i;
+    if (st > s->u.s.n) st = s->u.s.n;
+    int64_t l = len->u.i < 0 ? 0 : len->u.i;
+    if (st + l > s->u.s.n) l = s->u.s.n - st;
+    return zero_str(s->u.s.p + st, l);
+}
+
 /* ---- lowlevel_sys ---- */
 
 #ifdef _WIN32

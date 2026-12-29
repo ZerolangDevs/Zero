@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use zeroc_ast::{BinOp, Block, Expr, Function, Item, Program, ScopeKind, Stmt, UnOp, ZType};
+use zeroc_import::scope::BOOT_FUNCTIONS;
 use zeroc_import::Loader;
 
 /// C runtime source compiled together with every generated LLVM module.
@@ -173,6 +174,28 @@ declare ptr @zformat_path(ptr)
 declare ptr @zuser_path()
 declare ptr @ztaskkill(ptr)
 declare ptr @zsleep(ptr)
+declare void @zero_set_args(i32, ptr)
+declare ptr @zero_boot_argc()
+declare ptr @zero_boot_arg(ptr)
+declare ptr @zero_boot_read_file(ptr)
+declare ptr @zero_boot_write_file(ptr, ptr)
+declare ptr @zero_boot_exit(ptr)
+declare ptr @zero_boot_eprint(ptr)
+declare ptr @zero_boot_list_new()
+declare ptr @zero_boot_list_push(ptr, ptr)
+declare ptr @zero_boot_list_len(ptr)
+declare ptr @zero_boot_list_get(ptr, ptr)
+declare ptr @zero_boot_list_set(ptr, ptr, ptr)
+declare ptr @zero_boot_list_pop(ptr)
+declare ptr @zero_boot_sb_new()
+declare ptr @zero_boot_sb_append(ptr, ptr)
+declare ptr @zero_boot_sb_append_int(ptr, ptr)
+declare ptr @zero_boot_sb_finish(ptr)
+declare ptr @zero_boot_char_code_at(ptr, ptr)
+declare ptr @zero_boot_chr(ptr)
+declare ptr @zero_boot_byte_len(ptr)
+declare ptr @zero_boot_byte_at(ptr, ptr)
+declare ptr @zero_boot_byte_substr(ptr, ptr, ptr)
 ";
 
 /// Generate an LLVM IR module for `prog` (plus all Zero header functions)
@@ -1377,6 +1400,7 @@ impl<'a> Gen<'a> {
             self.begin_fn();
             self.in_top_main = true;
             self.scopes.push(HashMap::new());
+            self.emit("call void @zero_set_args(i32 %argc, ptr %argv)");
             for s in &tops {
                 self.gen_stmt(s)?;
             }
@@ -1384,16 +1408,17 @@ impl<'a> Gen<'a> {
                 self.emit("ret i32 0");
             }
             self.scopes.pop();
-            self.end_fn("define i32 @main() {");
+            self.end_fn("define i32 @main(i32 %argc, ptr %argv) {");
             return Ok(());
         }
         match self.defs.get("main") {
             Some(0) => {
                 self.begin_fn();
+                self.emit("call void @zero_set_args(i32 %argc, ptr %argv)");
                 let r = self.tmp();
                 self.emit(&format!("{r} = call ptr @zv_main()"));
                 self.emit("ret i32 0");
-                self.end_fn("define i32 @main() {");
+                self.end_fn("define i32 @main(i32 %argc, ptr %argv) {");
                 Ok(())
             }
             Some(n) => Err(Unsupported(format!("`main` with {n} parameters"))),
@@ -2509,10 +2534,15 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_logic(&mut self, is_and: bool, lhs: &Expr, rhs: &Expr) -> Result<String, Unsupported> {
+        // The right-hand side may itself emit branches (comparisons / nested
+        // logic), so merge the two paths through an alloca instead of naming
+        // the entry label in a phi node.
+        let res_slot = self.new_slot();
         let l = self.gen_expr(lhs)?;
         let lc = self.truthy_of(&l);
         let rhs_l = self.label(if is_and { "and_rhs" } else { "or_rhs" });
         let short_l = self.label(if is_and { "and_short" } else { "or_short" });
+        let end_l = self.label("logic_end");
         if is_and {
             self.emit(&format!("br i1 {lc}, label %{rhs_l}, label %{short_l}"));
         } else {
@@ -2524,7 +2554,7 @@ impl<'a> Gen<'a> {
         self.emit(&format!("{rt} = call i32 @zero_truthy(ptr {r})"));
         let rb = self.tmp();
         self.emit(&format!("{rb} = call ptr @zero_bool(i32 {rt})"));
-        let end_l = self.label("logic_end");
+        self.emit(&format!("store ptr {rb}, ptr {res_slot}"));
         self.emit(&format!("br label %{end_l}"));
         self.start_block(&short_l);
         let sb = self.tmp();
@@ -2532,12 +2562,11 @@ impl<'a> Gen<'a> {
             "{sb} = call ptr @zero_bool(i32 {})",
             if is_and { 0 } else { 1 }
         ));
+        self.emit(&format!("store ptr {sb}, ptr {res_slot}"));
         self.emit(&format!("br label %{end_l}"));
         self.start_block(&end_l);
         let res = self.tmp();
-        self.emit(&format!(
-            "{res} = phi ptr [ {rb}, %{rhs_l} ], [ {sb}, %{short_l} ]"
-        ));
+        self.emit(&format!("{res} = load ptr, ptr {res_slot}"));
         Ok(res)
     }
 
@@ -2710,6 +2739,23 @@ impl<'a> Gen<'a> {
             ));
             return Ok(t);
         }
+        if self.loader.boot_imported {
+            if let Some(&(_, arity, sym)) = BOOT_FUNCTIONS.iter().find(|(n, _, _)| *n == callee) {
+                if args.len() != arity {
+                    return Err(Unsupported(format!(
+                        "call to '{callee}' with {} args (expects {arity})",
+                        args.len()
+                    )));
+                }
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(format!("ptr {}", self.gen_expr(a)?));
+                }
+                let t = self.tmp();
+                self.emit(&format!("{t} = call ptr @{sym}({})", vals.join(", ")));
+                return Ok(t);
+            }
+        }
         if let Some(&(_, arity)) = RUNTIME_FNS.iter().find(|(n, _)| *n == callee) {
             if args.len() != arity {
                 return Err(Unsupported(format!(
@@ -2751,7 +2797,7 @@ mod tests {
         )
         .unwrap();
         assert!(ir.contains("define ptr @zv_greet(ptr %arg0)"));
-        assert!(ir.contains("define i32 @main()"));
+        assert!(ir.contains("define i32 @main(i32 %argc, ptr %argv)"));
         assert!(ir.contains("call void @zero_print_fmt"));
         assert!(ir.contains("call void @zero_check_type"));
     }
@@ -2836,7 +2882,10 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        let out = std::process::Command::new(&exe).output().unwrap();
+        let out = std::process::Command::new(&exe)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "program failed for {tag}: {}",
@@ -2994,6 +3043,50 @@ print("{}\n", b)
 "#;
         if let Some(out) = run_program("loop_ctrl", src) {
             assert_eq!(out, "18\n5\n18\n3");
+        }
+    }
+
+    #[test]
+    fn boot_runtime_builtins_work_end_to_end() {
+        let src = r#"import boot
+import io
+
+func main(): {
+    items = listNew()
+    listPush(items, 7)
+    listPush(items, "zero")
+    listPush(items, 5)
+    last = listPop(items)
+    listSet(items, 0, last)
+    sb = sbNew()
+    sbAppend(sb, listGet(items, 1))
+    sbAppend(sb, "-")
+    sbAppendInt(sb, listGet(items, 0))
+    sbAppend(sb, "-")
+    sbAppendInt(sb, listLen(items))
+    text = sbFinish(sb)
+    writeFile("boot_io.txt", text)
+    back = readFile("boot_io.txt")
+    print("{} {} {} {} {} {} {}\n", back, charCodeAt("A", 0), chr(66), byteLen("hé"), byteAt("A", 0), strLen("hé"), strSubstr("héllo", 1, 2))
+}
+"#;
+        if let Some(out) = run_program("boot_builtins", src) {
+            assert_eq!(out, "zero-5-2 65 B 3 65 2 él");
+        }
+    }
+
+    #[test]
+    fn logic_with_branching_rhs_emits_valid_ir() {
+        let src = r#"import io
+
+func check(a, b): {
+    return (a > b and a != 0) or (b > a and b != 0)
+}
+
+print("{} {} {}\n", check(3, 1), check(1, 3), check(2, 2))
+"#;
+        if let Some(out) = run_program("logic_branch_rhs", src) {
+            assert_eq!(out, "true true false");
         }
     }
 }

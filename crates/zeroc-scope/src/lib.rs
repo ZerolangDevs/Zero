@@ -20,7 +20,7 @@ mod callable;
 
 pub mod int_fast;
 
-pub use callable::{FnInfo, BUILTIN_CALL_RUST, BUILTIN_CALL_SYS, IO_FUNCTIONS};
+pub use callable::{FnInfo, BOOT_FUNCTIONS, BUILTIN_CALL_RUST, BUILTIN_CALL_SYS, IO_FUNCTIONS};
 
 struct Scope {
     /// Variable name -> immutable flag. Assignment both creates and
