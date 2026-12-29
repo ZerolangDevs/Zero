@@ -2875,8 +2875,19 @@ mod tests {
         let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
         std::fs::write(&ll, &ir).unwrap();
         std::fs::write(&rt, RUNTIME_C).unwrap();
+        let gc_flag = if cfg!(all(windows, target_env = "msvc")) {
+            "-Wl,/OPT:REF"
+        } else if cfg!(target_os = "macos") {
+            "-Wl,-dead_strip"
+        } else {
+            "-Wl,--gc-sections"
+        };
         let mut cmd = std::process::Command::new("clang");
-        cmd.arg("-O2")
+        cmd.arg("-O2");
+        if !cfg!(target_os = "macos") {
+            cmd.arg("-ffunction-sections").arg("-fdata-sections");
+        }
+        cmd.arg(gc_flag)
             .arg("-Wno-override-module")
             .arg(&ll)
             .arg(&rt)

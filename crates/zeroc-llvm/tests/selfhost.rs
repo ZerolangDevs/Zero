@@ -10,9 +10,25 @@ use std::process::Command;
 
 use zeroc_import::Loader;
 
+/// Drop unreferenced runtime sections so test executables do not carry unused
+/// file/process helpers and trigger heuristic antivirus detections.
+fn link_gc_flag() -> &'static str {
+    if cfg!(all(windows, target_env = "msvc")) {
+        "-Wl,/OPT:REF"
+    } else if cfg!(target_os = "macos") {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    }
+}
+
 fn compile_ir(ll: &Path, runtime: &Path, exe: &Path) {
     let mut cmd = Command::new("clang");
-    cmd.arg("-O1")
+    cmd.arg("-O1");
+    if !cfg!(target_os = "macos") {
+        cmd.arg("-ffunction-sections").arg("-fdata-sections");
+    }
+    cmd.arg(link_gc_flag())
         .arg("-Wno-override-module")
         .arg(ll)
         .arg(runtime)
@@ -169,10 +185,38 @@ fn bootstrap_compiler_reaches_fixpoint() {
         .output()
         .unwrap();
     assert!(!bad.status.success(), "const reassignment must fail");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("const"),
-        "expected const diagnostic, got: {}",
-        String::from_utf8_lossy(&bad.stderr)
+        stderr.contains("const"),
+        "expected const diagnostic, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("--> {}:2:1", bad_src.display())),
+        "expected file:line:column location, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("   | x = 2") && stderr.contains("   | ^"),
+        "expected source snippet and caret, got: {stderr}"
+    );
+
+    // Parser diagnostics must also carry file:line:column and a caret.
+    let bad_parse_src = dir.join("bad_parse.zero");
+    std::fs::write(&bad_parse_src, "import io\nx = = 1\n").unwrap();
+    let bad_parse = Command::new(&stage2)
+        .env("ZERO_STD", root.join("std"))
+        .arg(&bad_parse_src)
+        .arg(dir.join("bad_parse.ll"))
+        .output()
+        .unwrap();
+    assert!(!bad_parse.status.success(), "parse error must fail");
+    let parse_stderr = String::from_utf8_lossy(&bad_parse.stderr);
+    assert!(
+        parse_stderr.contains(&format!("--> {}:2:", bad_parse_src.display())),
+        "expected parser file:line:column location, got: {parse_stderr}"
+    );
+    assert!(
+        parse_stderr.contains("   | x = = 1") && parse_stderr.contains("^"),
+        "expected parser source snippet and caret, got: {parse_stderr}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

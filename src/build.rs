@@ -219,6 +219,24 @@ fn clang_opt_flag(opt: u8) -> &'static str {
     }
 }
 
+/// Whether the target uses Mach-O (where dead stripping uses `-dead_strip`).
+fn is_apple_target(target: &str) -> bool {
+    target.contains("apple") || target.contains("darwin") || target.contains("macos")
+}
+
+/// Linker flag that discards unreferenced function/data sections. This keeps
+/// unrelated runtime helpers (file/process/network strings, etc.) out of small
+/// programs, reducing binary size and heuristic antivirus noise.
+fn linker_gc_flag(target: &str) -> &'static str {
+    if target.contains("msvc") {
+        "-Wl,/OPT:REF"
+    } else if is_apple_target(target) {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    }
+}
+
 /// FNV-1a 64-bit hash used to key the cached runtime object.
 fn fnv1a(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -309,6 +327,7 @@ fn link_llvm(
         .or_else(|_| std::env::var("CLANG"))
         .unwrap_or_else(|_| "clang".to_string());
     let opt_flag = clang_opt_flag(opt);
+    let effective = target.unwrap_or(driver::host_target());
 
     // 1) Runtime object: cached per runtime source / target / opt / clang / LTO.
     let cache_dir = std::env::temp_dir().join("zero-llvm-cache");
@@ -320,6 +339,7 @@ fn link_llvm(
         opt_flag.as_bytes(),
         clang.as_bytes(),
         if lto { b"lto" } else { b"no-lto" },
+        b"gc-sections-v1",
     ]);
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
     let rt_obj = cache_dir.join(format!("runtime-{key:016x}.{obj_ext}"));
@@ -336,6 +356,9 @@ fn link_llvm(
         let mut cc = Command::new(&clang);
         clang_target_args(&mut cc, target);
         cc.arg(opt_flag);
+        if !is_apple_target(effective) {
+            cc.arg("-ffunction-sections").arg("-fdata-sections");
+        }
         if lto {
             cc.arg("-flto").arg("-DZERO_LTO");
         }
@@ -370,6 +393,7 @@ fn link_llvm(
     cmd.arg("-Wno-override-module")
         .arg(ll_path)
         .arg(&rt_obj)
+        .arg(linker_gc_flag(effective))
         .arg("-o")
         .arg(exe_path);
     #[cfg(not(windows))]
@@ -626,5 +650,20 @@ fn exe_suffix_for(target: &str) -> &'static str {
         "exe"
     } else {
         ""
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linker_gc_flag;
+
+    #[test]
+    fn linker_gc_flags_cover_target_families() {
+        assert_eq!(linker_gc_flag("x86_64-pc-windows-msvc"), "-Wl,/OPT:REF");
+        assert_eq!(linker_gc_flag("aarch64-apple-darwin"), "-Wl,-dead_strip");
+        assert_eq!(
+            linker_gc_flag("x86_64-unknown-linux-gnu"),
+            "-Wl,--gc-sections"
+        );
     }
 }

@@ -66,13 +66,15 @@ directly by the emitter for the Zero `.zh` standard headers.
   load the real `std/*.zh` headers; relative `.zh` headers are loaded recursively.
 - **Errors caught by the self-hosted compiler**: unknown variable, unknown function or wrong
   arity, `const` reassignment, unknown type, missing headers/entry, runtime type mismatches
-  (through `zero_check_type`).
+  (through `zero_check_type`). Compile-time diagnostics use the same
+  `file:line:column` + source line + caret layout as the Rust-hosted compiler.
 - **Not supported by design in LLVM IR** (report "needs the Rust backend"): `try` / `catch`,
   `io` streams (`set_stream` / `streaming` / `stop_streaming`), `call_rust` / `scope lowlevel`,
   and `win` / `network` / `server`.
 - **Still pending for a drop-in replacement**: built-in driver (invoke `clang` / `rustc` /
-  `cargo`, `-o1..-o3`, `--target`, `-llvm`, `-rust`, `-wasm`), `-errors` / `fmt`, Rust-backend
-  code generation for the Rust-only constructs above, and the Rust-hosted emitter's integer fast paths.
+  `cargo`, `-o1..-o3`, `--target`, `-llvm`, `-rust`, `-wasm`), structured `errors = [...]` /
+  `-errors` / `fmt`, Rust-backend code generation for the Rust-only constructs above, and the
+  Rust-hosted emitter's integer fast paths.
 - Generated code is dynamically boxed (`ZVal`); the self-hosted emitter does not yet emit the
   integer unboxing fast paths.
 
@@ -88,7 +90,9 @@ cargo build --release --bin zero
 
 # stage 2: stage 1 compiles its own source
 ./bootstrap/stage1 bootstrap/compiler.zero bootstrap/stage2.ll
-clang -O2 bootstrap/stage2.ll crates/zeroc-llvm/src/runtime.c -lm -o bootstrap/stage2
+clang -O2 -ffunction-sections -fdata-sections \
+  bootstrap/stage2.ll crates/zeroc-llvm/src/runtime.c \
+  -Wl,--gc-sections -lm -o bootstrap/stage2
 
 # stage 3: check the fixpoint (must be byte-identical)
 ./bootstrap/stage2 bootstrap/compiler.zero bootstrap/stage3.ll
@@ -96,13 +100,19 @@ cmp bootstrap/stage2.ll bootstrap/stage3.ll
 
 # feature tour (std headers, ranges, each, switch, else_if, floats, const, path join)
 ./bootstrap/stage2 bootstrap/examples/tour.zero bootstrap/tour.ll
-clang -O2 bootstrap/tour.ll crates/zeroc-llvm/src/runtime.c -lm -o bootstrap/tour
+clang -O2 -ffunction-sections -fdata-sections \
+  bootstrap/tour.ll crates/zeroc-llvm/src/runtime.c \
+  -Wl,--gc-sections -lm -o bootstrap/tour
 ./bootstrap/tour
 ```
 
-On Windows use `zero.exe` / `stage1.exe` / `stage2.exe` and drop `-lm` (the MSVC CRT provides
-math). Set `ZERO_STD` if the compiler is run outside the repository layout. Plain `clang` links
-the emitted IR; no special linker flags are required.
+On Windows use `zero.exe` / `stage1.exe` / `stage2.exe`, replace
+`-Wl,--gc-sections` with `-Wl,/OPT:REF`, and drop `-lm` (the MSVC CRT provides math).
+On macOS replace it with `-Wl,-dead_strip`. The section flags plus linker garbage collection
+drop unused runtime helpers and their embedded strings from each executable; besides shrinking
+output, this reduces heuristic antivirus false positives on small programs. Code signing remains
+the reliable long-term fix for distribution. Set `ZERO_STD` if the compiler is run outside the
+repository layout.
 
 The repository test suite covers the fixpoint, the `hello.zero` sample, `tour.zero`, relative
 `.zh` header loading and `const` rejection automatically:
