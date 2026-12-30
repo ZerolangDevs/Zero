@@ -706,6 +706,14 @@ fn run_rustc(
         cmd.arg("--target").arg(t);
     }
     cmd.args(rustc_opt_flags(opt));
+    let effective_target = match target {
+        Some(t) => t,
+        None => driver::host_target(),
+    };
+    cmd.arg("-C").arg(format!(
+        "link-arg={}",
+        rustc_gc_link_arg(effective_target, linker.is_some())
+    ));
     if let Some(l) = linker {
         cmd.arg("-C").arg(format!("linker={l}"));
     }
@@ -716,6 +724,27 @@ fn run_rustc(
         .status()
         .map_err(|e| tr!("cannot run rustc: {}", error = e))?;
     Ok(status.success())
+}
+
+/// Dead-section garbage collection flag for `rustc -C link-arg=...`.
+/// `rustc` forwards `link-arg` to the linker driver, while an explicit
+/// `-C linker=rust-lld` fallback invokes the linker directly.
+fn rustc_gc_link_arg(target: &str, direct_linker: bool) -> &'static str {
+    if target.contains("msvc") {
+        "/OPT:REF"
+    } else if target.contains("wasm") {
+        "--gc-sections"
+    } else if direct_linker {
+        if is_apple_target(target) {
+            "-dead_strip"
+        } else {
+            "--gc-sections"
+        }
+    } else if is_apple_target(target) {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    }
 }
 
 /// rustc 优化参数：1 = 无，2 = 高性价比（默认），3 = 完全（LTO）。
@@ -747,7 +776,7 @@ fn exe_suffix_for(target: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::linker_gc_flag;
+    use super::{linker_gc_flag, rustc_gc_link_arg};
 
     #[test]
     fn linker_gc_flags_cover_target_families() {
@@ -756,6 +785,34 @@ mod tests {
         assert_eq!(
             linker_gc_flag("x86_64-unknown-linux-gnu"),
             "-Wl,--gc-sections"
+        );
+    }
+
+    #[test]
+    fn rustc_gc_flags_cover_target_and_linker_modes() {
+        assert_eq!(
+            rustc_gc_link_arg("x86_64-pc-windows-msvc", false),
+            "/OPT:REF"
+        );
+        assert_eq!(
+            rustc_gc_link_arg("aarch64-apple-darwin", false),
+            "-Wl,-dead_strip"
+        );
+        assert_eq!(
+            rustc_gc_link_arg("aarch64-apple-darwin", true),
+            "-dead_strip"
+        );
+        assert_eq!(
+            rustc_gc_link_arg("x86_64-unknown-linux-gnu", false),
+            "-Wl,--gc-sections"
+        );
+        assert_eq!(
+            rustc_gc_link_arg("x86_64-unknown-linux-gnu", true),
+            "--gc-sections"
+        );
+        assert_eq!(
+            rustc_gc_link_arg("wasm32-unknown-unknown", true),
+            "--gc-sections"
         );
     }
 }

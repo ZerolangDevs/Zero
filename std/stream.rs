@@ -1,6 +1,6 @@
 // stream.rs —— 底层流抽象（Zero 标准库最底层）
-// 一条流：shell（终端）、file（文件）或 net（TCP 网络连接）。
-// stream_io、io、network_stream 都建立在它之上；流桥接（streaming）也在此实现。
+// 一条流：shell（终端）或 file（文件）；TCP 网络连接由 network_stream 独立管理。
+// stream_io、io 都建立在它之上；流桥接（streaming）也在此实现。
 // 注意：本文件被平铺进生成的 crate，因此全部使用完整路径，避免 `use` 冲突。
 
 /// wasm32：把 Shell 输出桥接到 JS 宿主控制台（console.log）。
@@ -13,21 +13,19 @@ mod zw_wasm_console {
     }
 }
 
-/// 流类型：终端（shell）、文件（file）或网络（net）。
+/// 流类型：终端（shell）或文件（file）。网络连接由 `network_stream` 独立管理。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ZStreamKind {
     Shell,
     File,
-    Net,
 }
 
-/// 一条流。写入端与读取端共用一条端点（文件/网络流读写同一端点）。
+/// 一条流。写入端与读取端共用一条端点（文件流读写同一端点）。
 pub struct ZStream {
     pub kind: ZStreamKind,
     pub name: String,
     writer: Option<std::fs::File>,
     reader: Option<std::io::BufReader<std::fs::File>>,
-    net: Option<std::net::TcpStream>,
 }
 
 impl ZStream {
@@ -38,7 +36,6 @@ impl ZStream {
             name: "shell".to_string(),
             writer: None,
             reader: None,
-            net: None,
         }
     }
 
@@ -57,21 +54,7 @@ impl ZStream {
             name: path.to_string(),
             writer,
             reader,
-            net: None,
         }
-    }
-
-    /// 网络流：连接 `host:port`。
-    pub fn new_net(addr: &str) -> Option<Self> {
-        let stream = std::net::TcpStream::connect(addr).ok()?;
-        let _ = stream.set_nodelay(true);
-        Some(ZStream {
-            kind: ZStreamKind::Net,
-            name: addr.to_string(),
-            writer: None,
-            reader: None,
-            net: Some(stream),
-        })
     }
 
     /// 向流写入一段文本。
@@ -94,12 +77,6 @@ impl ZStream {
                     let _ = std::io::Write::flush(f);
                 }
             }
-            ZStreamKind::Net => {
-                if let Some(n) = &mut self.net {
-                    let _ = std::io::Write::write_all(n, text.as_bytes());
-                    let _ = std::io::Write::flush(n);
-                }
-            }
         }
     }
 
@@ -116,64 +93,8 @@ impl ZStream {
                     let _ = std::io::BufRead::read_line(r, &mut buf);
                 }
             }
-            ZStreamKind::Net => {
-                // 逐字节读到换行。
-                let mut byte = [0u8; 1];
-                loop {
-                    let n = match &mut self.net {
-                        Some(s) => std::io::Read::read(s, &mut byte).unwrap_or(0),
-                        None => 0,
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.push(byte[0] as char);
-                    if byte[0] == b'\n' {
-                        break;
-                    }
-                }
-            }
         }
         buf.trim_end_matches(['\r', '\n']).to_string()
-    }
-
-    /// 流桥接：读一块数据（阻塞），EOF/错误返回 0。
-    fn read_chunk(&mut self, buf: &mut [u8]) -> usize {
-        match self.kind {
-            ZStreamKind::Shell => std::io::Read::read(&mut std::io::stdin(), buf).unwrap_or(0),
-            ZStreamKind::File => self
-                .reader
-                .as_mut()
-                .map(|r| std::io::Read::read(r, buf).unwrap_or(0))
-                .unwrap_or(0),
-            ZStreamKind::Net => self
-                .net
-                .as_mut()
-                .map(|n| std::io::Read::read(n, buf).unwrap_or(0))
-                .unwrap_or(0),
-        }
-    }
-
-    /// 流桥接：写一块数据。
-    fn write_bytes(&mut self, data: &[u8]) {
-        match self.kind {
-            ZStreamKind::Shell => {
-                let _ = std::io::Write::write_all(&mut std::io::stdout(), data);
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-            }
-            ZStreamKind::File => {
-                if let Some(f) = &mut self.writer {
-                    let _ = std::io::Write::write_all(f, data);
-                    let _ = std::io::Write::flush(f);
-                }
-            }
-            ZStreamKind::Net => {
-                if let Some(n) = &mut self.net {
-                    let _ = std::io::Write::write_all(n, data);
-                    let _ = std::io::Write::flush(n);
-                }
-            }
-        }
     }
 }
 
@@ -227,10 +148,7 @@ fn bridge_endpoint(name: &str, read: bool) -> Option<BridgeEndpoint> {
             BridgeEndpoint::ShellWrite
         }),
         "net" => {
-            let n = match zstream_net().lock().unwrap().as_ref() {
-                Some(s) => s.try_clone().ok()?,
-                None => zstream_global().lock().unwrap().net.as_ref()?.try_clone().ok()?,
-            };
+            let n = zstream_net().lock().unwrap().as_ref()?.try_clone().ok()?;
             // 短读超时：让桥接循环能周期性检查停止标志，
             // 否则阻塞中的读会让 stop_streaming 失效。
             let _ = n.set_read_timeout(Some(std::time::Duration::from_millis(100)));
