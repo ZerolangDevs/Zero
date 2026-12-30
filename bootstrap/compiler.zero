@@ -12,71 +12,71 @@ import boot
 // ---------- 列表/节点构造小工具 ----------
 
 func l1(a): {
-    x = listNew()
-    listPush(x, a)
+    list x
+    x[listLen(x)] = a
     return x
 }
 
 func l2(a, b): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
     return x
 }
 
 func l3(a, b, c): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
-    listPush(x, c)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
+    x[listLen(x)] = c
     return x
 }
 
 func l4(a, b, c, d): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
-    listPush(x, c)
-    listPush(x, d)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
+    x[listLen(x)] = c
+    x[listLen(x)] = d
     return x
 }
 
 func l5(a, b, c, d, e): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
-    listPush(x, c)
-    listPush(x, d)
-    listPush(x, e)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
+    x[listLen(x)] = c
+    x[listLen(x)] = d
+    x[listLen(x)] = e
     return x
 }
 
 func l6(a, b, c, d, e, f): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
-    listPush(x, c)
-    listPush(x, d)
-    listPush(x, e)
-    listPush(x, f)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
+    x[listLen(x)] = c
+    x[listLen(x)] = d
+    x[listLen(x)] = e
+    x[listLen(x)] = f
     return x
 }
 
 func l7(a, b, c, d, e, f, g): {
-    x = listNew()
-    listPush(x, a)
-    listPush(x, b)
-    listPush(x, c)
-    listPush(x, d)
-    listPush(x, e)
-    listPush(x, f)
-    listPush(x, g)
+    list x
+    x[listLen(x)] = a
+    x[listLen(x)] = b
+    x[listLen(x)] = c
+    x[listLen(x)] = d
+    x[listLen(x)] = e
+    x[listLen(x)] = f
+    x[listLen(x)] = g
     return x
 }
 
 func l8(a, b, c, d, e, f, g, h): {
     x = l7(a, b, c, d, e, f, g)
-    listPush(x, h)
+    x[listLen(x)] = h
     return x
 }
 
@@ -125,11 +125,11 @@ func displayColumn(src, line, byteCol): {
 
 // 位置节点：[文件, 源码, 行(1-based), 字节列(0-based)]。
 func makeLoc(file, src, line, col): l4(file, src, line, col)
-func locFile(loc): listGet(loc, 0)
-func locSrc(loc): listGet(loc, 1)
-func locLine(loc): listGet(loc, 2)
-func locCol(loc): listGet(loc, 3)
-func nodeLoc(node): listGet(node, listLen(node) - 1)
+func locFile(loc): loc[0]
+func locSrc(loc): loc[1]
+func locLine(loc): loc[2]
+func locCol(loc): loc[3]
+func nodeLoc(node): node[listLen(node) - 1]
 
 func findBytes(s, needle): {
     n = byteLen(s)
@@ -163,6 +163,10 @@ func localizeMessage(msg): {
     if msg == "expected parameter name": return "期望参数名"
     if msg == "expected parameter type": return "期望参数类型"
     if msg == "expected return type": return "期望返回类型"
+    if msg == "expected list name": return "期望列表名"
+    if msg == "'<const>' is only valid for variable assignments": return "'<const>' 仅可用于变量赋值"
+    if msg == "indexed assignment target must start with a variable": return "索引赋值目标必须以变量开头"
+    if msg == "assignment target must be a variable or list index": return "赋值目标必须是变量或列表索引"
     if msg == "else_if nesting is too deep": return "else_if 嵌套过深"
     if msg == "expected loop variable": return "期望循环变量"
     if msg == "expected 'in'": return "期望 'in'"
@@ -368,6 +372,8 @@ func lexOp(src, i, file, line, col): {
     if c == 41: return l2(")", 1)
     if c == 44: return l2(",", 1)
     if c == 58: return l2(":", 1)
+    if c == 91: return l2("[", 1)
+    if c == 93: return l2("]", 1)
     if c == 123: return l2("{", 1)
     if c == 125: return l2("}", 1)
     if c == 46:
@@ -428,10 +434,10 @@ func lexString(src, i, n, file, line, col): {
 // 返回 [kinds, texts, lines, cols]。
 func lex(src, file): {
     n = byteLen(src)
-    kinds = listNew()
-    texts = listNew()
-    lines = listNew()
-    cols = listNew()
+    list kinds
+    list texts
+    list lines
+    list cols
     i = 0
     line = 1
     col = 0
@@ -469,12 +475,12 @@ func lex(src, file): {
                                 while i < n and isDigitCode(byteAt(src, i)):
                                     i = i + 1
                             if isFloat == 1:
-                                listPush(kinds, 5)
+                                kinds[listLen(kinds)] = 5
                             else:
-                                listPush(kinds, 2)
-                            listPush(texts, byteSubstr(src, start, i - start))
-                            listPush(lines, line)
-                            listPush(cols, col)
+                                kinds[listLen(kinds)] = 2
+                            texts[listLen(texts)] = byteSubstr(src, start, i - start)
+                            lines[listLen(lines)] = line
+                            cols[listLen(cols)] = col
                             col = col + (i - start)
                         else:
                             if isIdentStartCode(c):
@@ -482,37 +488,37 @@ func lex(src, file): {
                                 i = i + 1
                                 while i < n and isIdentPartCode(byteAt(src, i)):
                                     i = i + 1
-                                listPush(kinds, 1)
-                                listPush(texts, byteSubstr(src, start, i - start))
-                                listPush(lines, line)
-                                listPush(cols, col)
+                                kinds[listLen(kinds)] = 1
+                                texts[listLen(texts)] = byteSubstr(src, start, i - start)
+                                lines[listLen(lines)] = line
+                                cols[listLen(cols)] = col
                                 col = col + (i - start)
                             else:
                                 if c == 34:
                                     si = i
                                     res = lexString(src, i, n, file, line, col)
-                                    text = listGet(res, 0)
-                                    ni = listGet(res, 1)
-                                    listPush(kinds, 3)
-                                    listPush(texts, text)
-                                    listPush(lines, line)
-                                    listPush(cols, col)
+                                    text = res[0]
+                                    ni = res[1]
+                                    kinds[listLen(kinds)] = 3
+                                    texts[listLen(texts)] = text
+                                    lines[listLen(lines)] = line
+                                    cols[listLen(cols)] = col
                                     col = col + (ni - si)
                                     i = ni
                                 else:
                                     opInfo = lexOp(src, i, file, line, col)
-                                    opText = listGet(opInfo, 0)
-                                    opLen = listGet(opInfo, 1)
-                                    listPush(kinds, 4)
-                                    listPush(texts, opText)
-                                    listPush(lines, line)
-                                    listPush(cols, col)
+                                    opText = opInfo[0]
+                                    opLen = opInfo[1]
+                                    kinds[listLen(kinds)] = 4
+                                    texts[listLen(texts)] = opText
+                                    lines[listLen(lines)] = line
+                                    cols[listLen(cols)] = col
                                     i = i + opLen
                                     col = col + opLen
-    listPush(kinds, 0)
-    listPush(texts, "")
-    listPush(lines, line)
-    listPush(cols, col)
+    kinds[listLen(kinds)] = 0
+    texts[listLen(texts)] = ""
+    lines[listLen(lines)] = line
+    cols[listLen(cols)] = col
     return l4(kinds, texts, lines, cols)
 }
 
@@ -529,6 +535,7 @@ func lex(src, file): {
 //   [8, 运算符, 操作数, loc]       一元运算
 //   [9, 文本, loc]                 浮点
 //   [10, 类型名, 表达式, loc]      type_to
+//   [11, 基表达式, 索引表达式, loc] 列表索引
 // 语句节点：
 //   [1, 名字, 表达式, 是否const, loc] 赋值
 //   [2, 表达式, loc]               表达式语句
@@ -540,6 +547,8 @@ func lex(src, file): {
 //   [9, 变量, 可迭代值, 块, loc]   each
 //   [10, 值, 分支列表, default块, 是否有default, loc] switch
 //   [11, 块, loc]                  scope
+//   [12, 名字, loc]                list 声明
+//   [13, 目标索引, 运算符, 值, loc] 索引赋值（运算符为空或 + - *）
 
 func eInt(t, loc): l3(1, t, loc)
 func eIdent(n, loc): l3(2, n, loc)
@@ -551,37 +560,40 @@ func eBin(op, a, b, loc): l5(7, op, a, b, loc)
 func eUn(op, a, loc): l4(8, op, a, loc)
 func eFloat(t, loc): l3(9, t, loc)
 func eTypeTo(t, e, loc): l4(10, t, e, loc)
+func eIndex(base, idx, loc): l4(11, base, idx, loc)
 
 // ---------- 解析器辅助 ----------
 
 func newCtx(toks, file, src): {
-    listPush(toks, 0)   // 4: token position
-    listPush(toks, file) // 5: file
-    listPush(toks, src)  // 6: source
-    listPush(toks, 0)   // 7: statement depth
-    listPush(toks, 0)   // 8: expression nesting
-    listPush(toks, 0)   // 9: unary nesting
-    listPush(toks, 0)   // 10: expression active
-    listPush(toks, 0)   // 11: expression nodes
-    listPush(toks, 0)   // 12: else_if depth
+    toks[listLen(toks)] = 0   // 4: token position
+    toks[listLen(toks)] = file // 5: file
+    toks[listLen(toks)] = src // 6: source
+    toks[listLen(toks)] = 0   // 7: statement depth
+    toks[listLen(toks)] = 0   // 8: expression nesting
+    toks[listLen(toks)] = 0   // 9: unary nesting
+    toks[listLen(toks)] = 0   // 10: expression active
+    toks[listLen(toks)] = 0   // 11: expression nodes
+    toks[listLen(toks)] = 0   // 12: else_if depth
     return toks
 }
 
-func ctxKinds(ctx): listGet(ctx, 0)
-func ctxTexts(ctx): listGet(ctx, 1)
-func ctxLines(ctx): listGet(ctx, 2)
-func ctxCols(ctx): listGet(ctx, 3)
-func ctxFile(ctx): listGet(ctx, 5)
-func ctxSrc(ctx): listGet(ctx, 6)
-func curPos(ctx): listGet(ctx, 4)
-func curKind(ctx): listGet(ctxKinds(ctx), curPos(ctx))
-func curText(ctx): listGet(ctxTexts(ctx), curPos(ctx))
-func curLine(ctx): listGet(ctxLines(ctx), curPos(ctx))
-func curCol(ctx): listGet(ctxCols(ctx), curPos(ctx))
-func advance(ctx): listSet(ctx, 4, curPos(ctx) + 1)
+func ctxKinds(ctx): ctx[0]
+func ctxTexts(ctx): ctx[1]
+func ctxLines(ctx): ctx[2]
+func ctxCols(ctx): ctx[3]
+func ctxFile(ctx): ctx[5]
+func ctxSrc(ctx): ctx[6]
+func curPos(ctx): ctx[4]
+func curKind(ctx): (ctxKinds(ctx))[curPos(ctx)]
+func curText(ctx): (ctxTexts(ctx))[curPos(ctx)]
+func curLine(ctx): (ctxLines(ctx))[curPos(ctx)]
+func curCol(ctx): (ctxCols(ctx))[curPos(ctx)]
+func advance(ctx): {
+    ctx[4] = curPos(ctx) + 1
+}
 func isOp(ctx, t): curKind(ctx) == 4 and curText(ctx) == t
-func peekKind(ctx, off): listGet(ctxKinds(ctx), curPos(ctx) + off)
-func peekText(ctx, off): listGet(ctxTexts(ctx), curPos(ctx) + off)
+func peekKind(ctx, off): (ctxKinds(ctx))[curPos(ctx) + off]
+func peekText(ctx, off): (ctxTexts(ctx))[curPos(ctx) + off]
 func ctxLocAt(ctx, line, col): makeLoc(ctxFile(ctx), ctxSrc(ctx), line, col)
 func ctxLoc(ctx): ctxLocAt(ctx, curLine(ctx), curCol(ctx))
 func failLoc(loc, msg): failAt(locFile(loc), locSrc(loc), locLine(loc), locCol(loc), msg)
@@ -606,7 +618,7 @@ func normalizeType(ctx, t): {
 }
 
 func literalType(node): {
-    k = listGet(node, 0)
+    k = node[0]
     if k == 1: return "int"
     if k == 9: return "float"
     if k == 3: return "string"
@@ -615,9 +627,9 @@ func literalType(node): {
 }
 
 func parseProgram(ctx): {
-    imports = listNew()
-    funcs = listNew()
-    tops = listNew()
+    list imports
+    list funcs
+    list tops
     while curKind(ctx) != 0:
         if curKind(ctx) == 1 and curText(ctx) == "import":
             importLine = curLine(ctx)
@@ -627,12 +639,12 @@ func parseProgram(ctx): {
             while curKind(ctx) != 0 and curLine(ctx) == importLine:
                 importName = importName + curText(ctx)
                 advance(ctx)
-            listPush(imports, l5(importName, ctxFile(ctx), ctxSrc(ctx), importLine, importCol))
+            imports[listLen(imports)] = l5(importName, ctxFile(ctx), ctxSrc(ctx), importLine, importCol)
         else:
             if curKind(ctx) == 1 and curText(ctx) == "func":
-                listPush(funcs, parseFunc(ctx))
+                funcs[listLen(funcs)] = parseFunc(ctx)
             else:
-                listPush(tops, parseStmt(ctx))
+                tops[listLen(tops)] = parseStmt(ctx)
     return l3(imports, funcs, tops)
 }
 
@@ -644,14 +656,14 @@ func parseFunc(ctx): {
     fname = curText(ctx)
     advance(ctx)
     expectOp(ctx, "(")
-    params = listNew()
-    ptypes = listNew()
+    list params
+    list ptypes
     if !isOp(ctx, ")"):
         parsing = true
         while parsing:
             if curKind(ctx) != 1:
                 failCtx(ctx, "expected parameter name")
-            listPush(params, curText(ctx))
+            params[listLen(params)] = curText(ctx)
             advance(ctx)
             pt = ""
             if isOp(ctx, "<"):
@@ -661,7 +673,7 @@ func parseFunc(ctx): {
                 pt = normalizeType(ctx, curText(ctx))
                 advance(ctx)
                 expectOp(ctx, ">")
-            listPush(ptypes, pt)
+            ptypes[listLen(ptypes)] = pt
             if isOp(ctx, ","):
                 advance(ctx)
             else:
@@ -675,41 +687,41 @@ func parseFunc(ctx): {
         rt = normalizeType(ctx, curText(ctx))
         advance(ctx)
     expectOp(ctx, ":")
-    body = listNew()
+    list body
     if isOp(ctx, "{"):
         body = parseBraceBlock(ctx)
     else:
         expr = parseExpr(ctx)
-        listPush(body, l3(3, expr, nodeLoc(expr)))
+        body[listLen(body)] = l3(3, expr, nodeLoc(expr))
     return l6(fname, params, ptypes, rt, body, fnLoc)
 }
 
 func parseBraceBlock(ctx): {
     expectOp(ctx, "{")
-    stmts = listNew()
+    list stmts
     while curKind(ctx) != 0 and !isOp(ctx, "}"):
-        listPush(stmts, parseStmt(ctx))
+        stmts[listLen(stmts)] = parseStmt(ctx)
     expectOp(ctx, "}")
     return stmts
 }
 
 // 解析冒号后的块：支持同一行的单语句，或后续行缩进更深的语句块。
 func parseControlBlock(ctx, headerLine, headerCol): {
-    stmts = listNew()
+    list stmts
     if curKind(ctx) != 0 and curLine(ctx) == headerLine and !isOp(ctx, "}"):
-        listPush(stmts, parseStmt(ctx))
+        stmts[listLen(stmts)] = parseStmt(ctx)
         return stmts
     while curKind(ctx) != 0 and curLine(ctx) > headerLine and curCol(ctx) > headerCol:
-        listPush(stmts, parseStmt(ctx))
+        stmts[listLen(stmts)] = parseStmt(ctx)
     return stmts
 }
 
 func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
-    tailDepth = listGet(ctx, 12)
+    tailDepth = ctx[12]
     if tailDepth >= 64:
         failCtx(ctx, "else_if nesting is too deep")
-    listSet(ctx, 12, tailDepth + 1)
-    elseStmts = listNew()
+    ctx[12] = tailDepth + 1
+    list elseStmts
     if curKind(ctx) == 1 and curLine(ctx) > kwLine and curCol(ctx) == kwCol:
         if curText(ctx) == "else_if":
             eLine = curLine(ctx)
@@ -719,7 +731,7 @@ func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
             expectOp(ctx, ":")
             eThen = parseControlBlock(ctx, eLine, eCol)
             nested = parseIfTail(ctx, eCond, eThen, eLine, eCol)
-            listPush(elseStmts, nested)
+            elseStmts[listLen(elseStmts)] = nested
         else:
             if curText(ctx) == "else":
                 eLine = curLine(ctx)
@@ -727,7 +739,7 @@ func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
                 advance(ctx)
                 expectOp(ctx, ":")
                 elseStmts = parseControlBlock(ctx, eLine, eCol)
-    listSet(ctx, 12, tailDepth)
+    ctx[12] = tailDepth
     return l5(4, condExpr, thenStmts, elseStmts, ctxLocAt(ctx, kwLine, kwCol))
 }
 
@@ -768,9 +780,9 @@ func isZeroNumberText(t): {
 }
 
 func isZeroLiteral(expr): {
-    k = listGet(expr, 0)
+    k = expr[0]
     if k == 1 or k == 9:
-        return isZeroNumberText(listGet(expr, 1))
+        return isZeroNumberText(expr[1])
     return false
 }
 
@@ -861,8 +873,8 @@ func parseSwitch(ctx): {
     advance(ctx) // switch
     switchVal = parseExpr(ctx)
     expectOp(ctx, ":")
-    arms = listNew()
-    defBody = listNew()
+    list arms
+    list defBody
     hasDef = 0
     armCol = -1
     keep = 1
@@ -881,7 +893,7 @@ func parseSwitch(ctx): {
                     armVal = parseExpr(ctx)
                     expectOp(ctx, ":")
                     armBody = parseControlBlock(ctx, aLine, aCol)
-                    listPush(arms, l2(armVal, armBody))
+                    arms[listLen(arms)] = l2(armVal, armBody)
                 else:
                     expectOp(ctx, ":")
                     defBody = parseControlBlock(ctx, aLine, aCol)
@@ -918,19 +930,30 @@ func parseReturn(ctx): {
 }
 
 func parseStmt(ctx): {
-    depth = listGet(ctx, 7)
+    depth = ctx[7]
     if depth >= 32:
         failCtx(ctx, "statement nesting is too deep")
-    listSet(ctx, 7, depth + 1)
+    ctx[7] = depth + 1
     result = parseStmtInner(ctx)
-    listSet(ctx, 7, depth)
+    ctx[7] = depth
     return result
+}
+
+func parseListDecl(ctx): {
+    kwLoc = ctxLoc(ctx)
+    advance(ctx)
+    if curKind(ctx) != 1:
+        failCtx(ctx, "expected list name")
+    name = curText(ctx)
+    advance(ctx)
+    return l3(12, name, kwLoc)
 }
 
 func parseStmtInner(ctx): {
     stmtLoc = ctxLoc(ctx)
     if curKind(ctx) == 1:
         word = curText(ctx)
+        if word == "list": return parseListDecl(ctx)
         if word == "if": return parseIf(ctx)
         if word == "while": return parseWhile(ctx)
         if word == "for": return parseFor(ctx)
@@ -946,54 +969,78 @@ func parseStmtInner(ctx): {
             advance(ctx)
             return l2(8, stmtLoc)
     left = parseExpr(ctx)
+    leftKind = left[0]
     if isOp(ctx, "="):
         advance(ctx)
         rhs = parseExpr(ctx)
-        if listGet(left, 0) != 2:
-            failLoc(nodeLoc(left), "assignment target must be a variable")
-        isConst = 0
-        if isConstSuffix(ctx):
-            isConst = 1
-            advance(ctx)
-            advance(ctx)
-            advance(ctx)
-        return l5(1, listGet(left, 1), rhs, isConst, stmtLoc)
+        if leftKind == 2:
+            isConst = 0
+            if isConstSuffix(ctx):
+                isConst = 1
+                advance(ctx)
+                advance(ctx)
+                advance(ctx)
+            return l5(1, left[1], rhs, isConst, stmtLoc)
+        if leftKind == 11:
+            if isConstSuffix(ctx):
+                failLoc(nodeLoc(left), "'<const>' is only valid for variable assignments")
+            if !isIndexRootIdent(left):
+                failLoc(nodeLoc(left), "indexed assignment target must start with a variable")
+            return l5(13, left, "", rhs, stmtLoc)
+        failLoc(nodeLoc(left), "assignment target must be a variable or list index")
     if isOp(ctx, "+=") or isOp(ctx, "-=") or isOp(ctx, "*="):
         opRaw = curText(ctx)
         advance(ctx)
         rhs = parseExpr(ctx)
-        if listGet(left, 0) != 2:
-            failLoc(nodeLoc(left), "compound assignment target must be a variable")
         opName = "+"
         if opRaw == "-=": opName = "-"
         if opRaw == "*=": opName = "*"
-        bumpExprNode(ctx)
-        return l5(1, listGet(left, 1), eBin(opName, left, rhs, stmtLoc), 0, stmtLoc)
+        if leftKind == 2:
+            if isConstSuffix(ctx):
+                advance(ctx)
+                advance(ctx)
+                advance(ctx)
+            bumpExprNode(ctx)
+            return l5(1, left[1], eBin(opName, left, rhs, stmtLoc), 0, stmtLoc)
+        if leftKind == 11:
+            if isConstSuffix(ctx):
+                failLoc(nodeLoc(left), "'<const>' is only valid for variable assignments")
+            if !isIndexRootIdent(left):
+                failLoc(nodeLoc(left), "indexed assignment target must start with a variable")
+            return l5(13, left, opName, rhs, stmtLoc)
+        failLoc(nodeLoc(left), "assignment target must be a variable or list index")
     return l3(2, left, nodeLoc(left))
+}
+
+func isIndexRootIdent(node): {
+    k = node[0]
+    if k == 2: return true
+    if k == 11: return isIndexRootIdent(node[1])
+    return false
 }
 
 // 表达式优先级：or < and < ==/!= < 比较 < +- < */% < 一元 < 后缀/主表达式
 func bumpExprNode(ctx): {
-    n = listGet(ctx, 11) + 1
+    n = ctx[11] + 1
     if n > 128:
         failCtx(ctx, "expression is too complex")
-    listSet(ctx, 11, n)
+    ctx[11] = n
 }
 
 func parseExpr(ctx): {
-    depth = listGet(ctx, 8)
+    depth = ctx[8]
     if depth >= 24:
         failCtx(ctx, "expression nesting is too deep")
-    outer = listGet(ctx, 10) == 0
+    outer = ctx[10] == 0
     if outer:
-        listSet(ctx, 10, 1)
-        listSet(ctx, 11, 0)
-    listSet(ctx, 8, depth + 1)
+        ctx[10] = 1
+        ctx[11] = 0
+    ctx[8] = depth + 1
     result = parseOr(ctx)
-    listSet(ctx, 8, depth)
+    ctx[8] = depth
     if outer:
-        listSet(ctx, 10, 0)
-        listSet(ctx, 11, 0)
+        ctx[10] = 0
+        ctx[11] = 0
     return result
 }
 
@@ -1092,12 +1139,12 @@ func parseMul(ctx): {
 }
 
 func parseUnary(ctx): {
-    depth = listGet(ctx, 9)
+    depth = ctx[9]
     if depth >= 24:
         failCtx(ctx, "expression nesting is too deep")
-    listSet(ctx, 9, depth + 1)
+    ctx[9] = depth + 1
     result = parseUnaryInner(ctx)
-    listSet(ctx, 9, depth)
+    ctx[9] = depth
     return result
 }
 
@@ -1109,7 +1156,19 @@ func parseUnaryInner(ctx): {
         operand = parseUnary(ctx)
         bumpExprNode(ctx)
         return eUn(op, operand, opLoc)
-    return parsePrimary(ctx)
+    return parsePostfix(ctx)
+}
+
+func parsePostfix(ctx): {
+    expr = parsePrimary(ctx)
+    while isOp(ctx, "["):
+        idxLoc = ctxLoc(ctx)
+        advance(ctx)
+        idxExpr = parseExpr(ctx)
+        expectOp(ctx, "]")
+        bumpExprNode(ctx)
+        expr = eIndex(expr, idxExpr, idxLoc)
+    return expr
 }
 
 func parsePrimary(ctx): {
@@ -1149,11 +1208,11 @@ func parsePrimary(ctx): {
             return eTypeTo(typeName, inner, tokLoc)
         if isOp(ctx, "("):
             advance(ctx)
-            args = listNew()
+            list args
             if !isOp(ctx, ")"):
                 more = true
                 while more:
-                    listPush(args, parseExpr(ctx))
+                    args[listLen(args)] = parseExpr(ctx)
                     if isOp(ctx, ","):
                         advance(ctx)
                     else:
@@ -1184,26 +1243,36 @@ func parsePrimary(ctx): {
 //   17/18 已定义函数的参数类型 / 返回类型（程序级）
 
 func newEmitter(): {
-    st = listNew()
-    listPush(st, sbNew())
-    listPush(st, sbNew())
-    listPush(st, 0)
-    listPush(st, 0)
-    listPush(st, 0)
-    listPush(st, sbNew())
-    listPush(st, sbNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, 0)
-    listPush(st, 0)
-    listPush(st, "")
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
-    listPush(st, listNew())
+    list st
+    list vars
+    list slots
+    list loops
+    list fnames
+    list farities
+    list fptypes
+    list fconsts
+    list fallImports
+    list fparamTypes
+    list fretTypes
+    st[0] = sbNew()
+    st[1] = sbNew()
+    st[2] = 0
+    st[3] = 0
+    st[4] = 0
+    st[5] = sbNew()
+    st[6] = sbNew()
+    st[7] = vars
+    st[8] = slots
+    st[9] = loops
+    st[10] = 0
+    st[11] = 0
+    st[12] = ""
+    st[13] = fnames
+    st[14] = farities
+    st[15] = fconsts
+    st[16] = fallImports
+    st[17] = fparamTypes
+    st[18] = fretTypes
     return st
 }
 
@@ -1218,43 +1287,43 @@ func typeCode(t): {
 func listIndex(items, value): {
     i = 0
     while i < listLen(items):
-        if listGet(items, i) == value:
+        if items[i] == value:
             return i
         i = i + 1
     return -1
 }
 
 func eTmp(st): {
-    n = listGet(st, 2) + 1
-    listSet(st, 2, n)
+    n = st[2] + 1
+    st[2] = n
     return "%t" + n
 }
 
 func eLabel(st, prefix): {
-    n = listGet(st, 3) + 1
-    listSet(st, 3, n)
+    n = st[3] + 1
+    st[3] = n
     return prefix + n
 }
 
 func eEmit(st, line): {
-    b = listGet(st, 6)
+    b = st[6]
     sbAppend(b, "  ")
     sbAppend(b, line)
     sbAppend(b, "\n")
 }
 
 func eBlock(st, lbl): {
-    b = listGet(st, 6)
+    b = st[6]
     sbAppend(b, lbl)
     sbAppend(b, ":\n")
-    listSet(st, 10, 0)
+    st[10] = 0
 }
 
 func eAlloca(st, typ): {
-    n = listGet(st, 2) + 1
-    listSet(st, 2, n)
+    n = st[2] + 1
+    st[2] = n
     slot = "%v" + n
-    a = listGet(st, 5)
+    a = st[5]
     sbAppend(a, "  ")
     sbAppend(a, slot)
     sbAppend(a, " = alloca ")
@@ -1264,17 +1333,17 @@ func eAlloca(st, typ): {
 }
 
 func eDeclareVar(st, name, slot): {
-    listPush(listGet(st, 7), name)
-    listPush(listGet(st, 8), slot)
+    st[7][listLen(st[7])] = name
+    st[8][listLen(st[8])] = slot
 }
 
 func eVarFind(st, name): {
-    names = listGet(st, 7)
-    slots = listGet(st, 8)
+    names = st[7]
+    slots = st[8]
     i = listLen(names) - 1
     while i >= 0:
-        if listGet(names, i) == name:
-            return listGet(slots, i)
+        if names[i] == name:
+            return slots[i]
         i = i - 1
     return NULL
 }
@@ -1350,11 +1419,11 @@ func llvmSymbol(name): {
 }
 
 func eStrGlobal(st, text): {
-    n = listGet(st, 4)
-    listSet(st, 4, n + 1)
+    n = st[4]
+    st[4] = n + 1
     label = "@.str" + n
     esc = eEscapeBytes(text)
-    g = listGet(st, 1)
+    g = st[1]
     sbAppend(g, label)
     sbAppend(g, " = private unnamed_addr constant [")
     sbAppendInt(g, byteLen(text) + 1)
@@ -1375,10 +1444,11 @@ func bootInfo(name): {
     if name == "eprint": return l2("zero_boot_eprint", 1)
     if name == "listNew": return l2("zero_boot_list_new", 0)
     if name == "listPush": return l2("zero_boot_list_push", 2)
-    if name == "listLen": return l2("zero_boot_list_len", 1)
+    if name == "sort": return l2("zero_list_sort", 1)
+    if name == "listLen": return l2("zero_list_len", 1)
     if name == "listGet": return l2("zero_boot_list_get", 2)
     if name == "listSet": return l2("zero_boot_list_set", 3)
-    if name == "listPop": return l2("zero_boot_list_pop", 1)
+    if name == "listPop": return l2("zero_list_pop", 1)
     if name == "sbNew": return l2("zero_boot_sb_new", 0)
     if name == "sbAppend": return l2("zero_boot_sb_append", 2)
     if name == "sbAppendInt": return l2("zero_boot_sb_append_int", 2)
@@ -1460,7 +1530,8 @@ func bootInfo(name): {
     if name == "zuser_path": return l2("zuser_path", 0)
     if name == "ztaskkill": return l2("ztaskkill", 1)
     if name == "zsleep": return l2("zsleep", 1)
-    return listNew()
+    list empty
+    return empty
 }
 
 func opSymbol(op): {
@@ -1486,7 +1557,7 @@ func joinPtrArgs(vals): {
     while i < n:
         if i > 0: sbAppend(sb, ", ")
         sbAppend(sb, "ptr ")
-        sbAppend(sb, listGet(vals, i))
+        sbAppend(sb, vals[i])
         i = i + 1
     return sbFinish(sb)
 }
@@ -1494,14 +1565,14 @@ func joinPtrArgs(vals): {
 func ePrintCall(st, args, loc): {
     if listLen(args) < 1:
         failLoc(loc, "print requires a format argument")
-    fmtPtr = eExpr(st, listGet(args, 0))
+    fmtPtr = eExpr(st, args[0])
     nargs = listLen(args) - 1
     arrPtr = "null"
     if nargs > 0:
         arr = eAlloca(st, "[" + nargs + " x ptr]")
         i = 0
         while i < nargs:
-            v = eExpr(st, listGet(args, i + 1))
+            v = eExpr(st, args[i + 1])
             gep = eTmp(st)
             eEmit(st, gep + " = getelementptr [" + nargs + " x ptr], ptr " + arr + ", i64 0, i64 " + i)
             eEmit(st, "store ptr " + v + ", ptr " + gep)
@@ -1516,14 +1587,14 @@ func ePrintCall(st, args, loc): {
 func eInputCall(st, args, loc): {
     if listLen(args) < 1:
         failLoc(loc, "input requires a format argument")
-    fmtPtr = eExpr(st, listGet(args, 0))
+    fmtPtr = eExpr(st, args[0])
     nargs = listLen(args) - 1
     arrPtr = "null"
     if nargs > 0:
         arr = eAlloca(st, "[" + nargs + " x ptr]")
         i = 0
         while i < nargs:
-            v = eExpr(st, listGet(args, i + 1))
+            v = eExpr(st, args[i + 1])
             gep = eTmp(st)
             eEmit(st, gep + " = getelementptr [" + nargs + " x ptr], ptr " + arr + ", i64 0, i64 " + i)
             eEmit(st, "store ptr " + v + ", ptr " + gep)
@@ -1557,6 +1628,7 @@ func isSysLow(name): {
 }
 
 func builtinAllowed(imports, name): {
+    if name == "sort" or name == "listLen" or name == "listPop": return true
     if name == "call_sys": return true
     if name == "input_s": return listHas(imports, "io")
     if name == "inputS": return listHas(imports, "boot")
@@ -1568,7 +1640,7 @@ func builtinAllowed(imports, name): {
 }
 
 func eGenCall(st, name, args, loc): {
-    imports = listGet(st, 16)
+    imports = st[16]
     if name == "print" and listHas(imports, "io"):
         return ePrintCall(st, args, loc)
     if name == "input" and listHas(imports, "io"):
@@ -1579,38 +1651,38 @@ func eGenCall(st, name, args, loc): {
         failLoc(loc, "io streams need the Rust backend")
     info = bootInfo(name)
     if listLen(info) > 0 and builtinAllowed(imports, name):
-        sym = listGet(info, 0)
-        want = listGet(info, 1)
+        sym = info[0]
+        want = info[1]
         if listLen(args) != want:
             failLoc(loc, "builtin '" + name + "' expects " + want + " argument(s), found " + listLen(args))
-        vals = listNew()
+        list vals
         i = 0
         while i < listLen(args):
-            listPush(vals, eExpr(st, listGet(args, i)))
+            vals[listLen(vals)] = eExpr(st, args[i])
             i = i + 1
         t = eTmp(st)
         eEmit(st, t + " = call ptr @" + sym + "(" + joinPtrArgs(vals) + ")")
         return t
-    fnames = listGet(st, 13)
-    farities = listGet(st, 14)
+    fnames = st[13]
+    farities = st[14]
     fidx = listIndex(fnames, name)
     if fidx < 0:
         failLoc(loc, "unknown function '" + name + "'")
-    if listLen(args) != listGet(farities, fidx):
-        failLoc(loc, "function '" + name + "' expects " + listGet(farities, fidx) + " argument(s), found " + listLen(args))
-    ptypes = listGet(listGet(st, 17), fidx)
+    if listLen(args) != farities[fidx]:
+        failLoc(loc, "function '" + name + "' expects " + farities[fidx] + " argument(s), found " + listLen(args))
+    ptypes = st[17][fidx]
     j = 0
     while j < listLen(args):
-        declared = listGet(ptypes, j)
-        argNode = listGet(args, j)
+        declared = ptypes[j]
+        argNode = args[j]
         foundType = literalType(argNode)
         if declared != "" and foundType != "" and declared != foundType:
             failLoc(nodeLoc(argNode), "argument " + (j + 1) + " of '" + name + "' expects " + declared + ", found " + foundType)
         j = j + 1
-    vals = listNew()
+    list vals
     i = 0
     while i < listLen(args):
-        listPush(vals, eExpr(st, listGet(args, i)))
+        vals[listLen(vals)] = eExpr(st, args[i])
         i = i + 1
     t = eTmp(st)
     eEmit(st, t + " = call ptr " + llvmSymbol(name) + "(" + joinPtrArgs(vals) + ")")
@@ -1628,7 +1700,7 @@ func eLogic(st, lhs, rhs, isAnd): {
         eEmit(st, "br i1 " + lc + ", label %" + rhsL + ", label %" + shortL)
     else:
         eEmit(st, "br i1 " + lc + ", label %" + shortL + ", label %" + rhsL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, rhsL)
     rv = eExpr(st, rhs)
     rt = eTmp(st)
@@ -1637,7 +1709,7 @@ func eLogic(st, lhs, rhs, isAnd): {
     eEmit(st, rb + " = call ptr @zero_bool(i32 " + rt + ")")
     eEmit(st, "store ptr " + rb + ", ptr " + resSlot)
     eEmit(st, "br label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, shortL)
     constVal = 1
     if isAnd == 1: constVal = 0
@@ -1645,7 +1717,7 @@ func eLogic(st, lhs, rhs, isAnd): {
     eEmit(st, sb + " = call ptr @zero_bool(i32 " + constVal + ")")
     eEmit(st, "store ptr " + sb + ", ptr " + resSlot)
     eEmit(st, "br label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, endL)
     res = eTmp(st)
     eEmit(st, res + " = load ptr, ptr " + resSlot)
@@ -1653,40 +1725,40 @@ func eLogic(st, lhs, rhs, isAnd): {
 }
 
 func eExpr(st, node): {
-    kind = listGet(node, 0)
+    kind = node[0]
     loc = nodeLoc(node)
     if kind == 1:
         t = eTmp(st)
-        eEmit(st, t + " = call ptr @zero_int(i64 " + listGet(node, 1) + ")")
+        eEmit(st, t + " = call ptr @zero_int(i64 " + node[1] + ")")
         return t
     if kind == 2:
-        slot = eVarSlot(st, listGet(node, 1), 0, loc)
+        slot = eVarSlot(st, node[1], 0, loc)
         t = eTmp(st)
         eEmit(st, t + " = load ptr, ptr " + slot)
         return t
     if kind == 3:
-        text = listGet(node, 1)
+        text = node[1]
         lbl = eStrGlobal(st, text)
         t = eTmp(st)
         eEmit(st, t + " = call ptr @zero_str(ptr " + lbl + ", i64 " + byteLen(text) + ")")
         return t
     if kind == 4:
         t = eTmp(st)
-        eEmit(st, t + " = call ptr @zero_bool(i32 " + listGet(node, 1) + ")")
+        eEmit(st, t + " = call ptr @zero_bool(i32 " + node[1] + ")")
         return t
     if kind == 5:
         t = eTmp(st)
         eEmit(st, t + " = call ptr @zero_nil()")
         return t
     if kind == 6:
-        return eGenCall(st, listGet(node, 1), listGet(node, 2), loc)
+        return eGenCall(st, node[1], node[2], loc)
     if kind == 7:
-        op = listGet(node, 1)
-        lhs = listGet(node, 2)
-        rhs = listGet(node, 3)
+        op = node[1]
+        lhs = node[2]
+        rhs = node[3]
         if op == "and": return eLogic(st, lhs, rhs, 1)
         if op == "or": return eLogic(st, lhs, rhs, 0)
-        if op == "+<path>" and !listHas(listGet(st, 16), "sys"):
+        if op == "+<path>" and !listHas(st[16], "sys"):
             failLoc(loc, "'+<path>' requires 'import sys'")
         lv = eExpr(st, lhs)
         rv = eExpr(st, rhs)
@@ -1696,8 +1768,8 @@ func eExpr(st, node): {
         eEmit(st, t + " = call ptr @" + sym + "(ptr " + lv + ", ptr " + rv + ")")
         return t
     if kind == 8:
-        op = listGet(node, 1)
-        operand = listGet(node, 2)
+        op = node[1]
+        operand = node[2]
         v = eExpr(st, operand)
         sym = "zero_neg"
         if op == "!": sym = "zero_not"
@@ -1706,11 +1778,11 @@ func eExpr(st, node): {
         return t
     if kind == 9:
         t = eTmp(st)
-        eEmit(st, t + " = call ptr @zero_float(double " + listGet(node, 1) + ")")
+        eEmit(st, t + " = call ptr @zero_float(double " + node[1] + ")")
         return t
     if kind == 10:
-        typeName = listGet(node, 1)
-        v = eExpr(st, listGet(node, 2))
+        typeName = node[1]
+        v = eExpr(st, node[2])
         sym = "zero_to_int"
         if typeName == "float": sym = "zero_to_float"
         else_if typeName == "string" or typeName == "str": sym = "zero_to_str"
@@ -1719,117 +1791,123 @@ func eExpr(st, node): {
         t = eTmp(st)
         eEmit(st, t + " = call ptr @" + sym + "(ptr " + v + ")")
         return t
+    if kind == 11:
+        base = eExpr(st, node[1])
+        idx = eExpr(st, node[2])
+        t = eTmp(st)
+        eEmit(st, t + " = call ptr @zero_list_get(ptr " + base + ", ptr " + idx + ")")
+        return t
     failLoc(loc, "unknown expression kind " + kind)
     return NULL
 }
 
 func pushLoop(st, breakLbl, contLbl): {
-    loops = listGet(st, 9)
-    listPush(loops, breakLbl)
-    listPush(loops, contLbl)
+    loops = st[9]
+    loops[listLen(loops)] = breakLbl
+    loops[listLen(loops)] = contLbl
 }
 
 func popLoop(st): {
-    loops = listGet(st, 9)
+    loops = st[9]
     listPop(loops)
     listPop(loops)
 }
 
 func loopBreakLabel(st, loc): {
-    loops = listGet(st, 9)
+    loops = st[9]
     n = listLen(loops)
     if n < 2: failLoc(loc, "break outside loop")
-    return listGet(loops, n - 2)
+    return loops[n - 2]
 }
 
 func loopContinueLabel(st, loc): {
-    loops = listGet(st, 9)
+    loops = st[9]
     n = listLen(loops)
     if n < 2: failLoc(loc, "continue outside loop")
-    return listGet(loops, n - 1)
+    return loops[n - 1]
 }
 
 func eStmts(st, stmts): {
     n = listLen(stmts)
     i = 0
-    while i < n and listGet(st, 10) == 0:
-        eStmt(st, listGet(stmts, i))
+    while i < n and st[10] == 0:
+        eStmt(st, stmts[i])
         i = i + 1
 }
 
 func popVarsTo(st, mark): {
-    names = listGet(st, 7)
-    slots = listGet(st, 8)
+    names = st[7]
+    slots = st[8]
     while listLen(names) > mark:
         listPop(names)
         listPop(slots)
 }
 
 func eScopedStmts(st, stmts): {
-    vmark = listLen(listGet(st, 7))
-    cmark = listLen(listGet(st, 15))
+    vmark = listLen(st[7])
+    cmark = listLen(st[15])
     eStmts(st, stmts)
     popVarsTo(st, vmark)
-    consts = listGet(st, 15)
+    consts = st[15]
     while listLen(consts) > cmark:
         listPop(consts)
 }
 
 func eIf(st, node): {
-    cond = listGet(node, 1)
-    thenS = listGet(node, 2)
-    elseS = listGet(node, 3)
+    cond = node[1]
+    thenS = node[2]
+    elseS = node[3]
     cv = eExpr(st, cond)
     ci = eTruthy(st, cv)
     thenL = eLabel(st, "ifthen")
     elseL = eLabel(st, "ifelse")
     endL = eLabel(st, "ifend")
     eEmit(st, "br i1 " + ci + ", label %" + thenL + ", label %" + elseL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, thenL)
     eScopedStmts(st, thenS)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + endL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, elseL)
     if listLen(elseS) > 0:
         eScopedStmts(st, elseS)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + endL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, endL)
 }
 
 func eWhile(st, node): {
-    cond = listGet(node, 1)
-    body = listGet(node, 2)
+    cond = node[1]
+    body = node[2]
     condL = eLabel(st, "wcond")
     bodyL = eLabel(st, "wbody")
     endL = eLabel(st, "wend")
     eEmit(st, "br label %" + condL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, condL)
     cv = eExpr(st, cond)
     ci = eTruthy(st, cv)
     eEmit(st, "br i1 " + ci + ", label %" + bodyL + ", label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, bodyL)
     pushLoop(st, endL, condL)
     eScopedStmts(st, body)
     popLoop(st)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + condL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, endL)
 }
 
 func eFor(st, node): {
-    varName = listGet(node, 1)
-    startN = listGet(node, 2)
-    endN = listGet(node, 3)
-    inclusive = listGet(node, 4)
-    stepN = listGet(node, 5)
-    body = listGet(node, 6)
+    varName = node[1]
+    startN = node[2]
+    endN = node[3]
+    inclusive = node[4]
+    stepN = node[5]
+    body = node[6]
     sv = eExpr(st, startN)
     si = eTmp(st)
     eEmit(st, si + " = call i64 @zero_as_int_or(ptr " + sv + ", i64 0)")
@@ -1842,7 +1920,7 @@ func eFor(st, node): {
     eEmit(st, "call void @zero_check_step(i64 " + sti + ")")
     li = eAlloca(st, "i64")
     eEmit(st, "store i64 " + si + ", ptr " + li)
-    vmark = listLen(listGet(st, 7))
+    vmark = listLen(st[7])
     vslot = eAlloca(st, "ptr")
     eDeclareVar(st, varName, vslot)
     condL = eLabel(st, "fcond")
@@ -1850,7 +1928,7 @@ func eFor(st, node): {
     incL = eLabel(st, "finc")
     endL = eLabel(st, "fend")
     eEmit(st, "br label %" + condL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, condL)
     cur = eTmp(st)
     eEmit(st, cur + " = load i64, ptr " + li)
@@ -1874,7 +1952,7 @@ func eFor(st, node): {
     cmp = eTmp(st)
     eEmit(st, cmp + " = or i1 " + p1 + ", " + p2)
     eEmit(st, "br i1 " + cmp + ", label %" + bodyL + ", label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, bodyL)
     zv = eTmp(st)
     eEmit(st, zv + " = call ptr @zero_int(i64 " + cur + ")")
@@ -1883,9 +1961,9 @@ func eFor(st, node): {
     eScopedStmts(st, body)
     popLoop(st)
     popVarsTo(st, vmark)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + incL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, incL)
     cur2 = eTmp(st)
     eEmit(st, cur2 + " = load i64, ptr " + li)
@@ -1897,16 +1975,16 @@ func eFor(st, node): {
     eEmit(st, ov + " = extractvalue { i64, i1 } " + pair + ", 1")
     eEmit(st, "store i64 " + nxt + ", ptr " + li)
     eEmit(st, "br i1 " + ov + ", label %" + endL + ", label %" + condL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, endL)
 }
 
 func eEach(st, node): {
-    varName = listGet(node, 1)
-    iterN = listGet(node, 2)
-    body = listGet(node, 3)
+    varName = node[1]
+    iterN = node[2]
+    body = node[3]
     iv = eExpr(st, iterN)
-    vmark = listLen(listGet(st, 7))
+    vmark = listLen(st[7])
     vslot = eAlloca(st, "ptr")
     eDeclareVar(st, varName, vslot)
     tag = eTmp(st)
@@ -1918,7 +1996,7 @@ func eEach(st, node): {
     strL = eLabel(st, "eachstr")
     endL = eLabel(st, "eachend")
     eEmit(st, "br i1 " + isInt + ", label %" + intL + ", label %" + chkL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, intL)
     n = eTmp(st)
     eEmit(st, n + " = call i64 @zero_as_int(ptr " + iv + ")")
@@ -1928,14 +2006,14 @@ func eEach(st, node): {
     ibL = eLabel(st, "eibody")
     iiL = eLabel(st, "eiinc")
     eEmit(st, "br label %" + icL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, icL)
     cur = eTmp(st)
     eEmit(st, cur + " = load i64, ptr " + li)
     cmp = eTmp(st)
     eEmit(st, cmp + " = icmp slt i64 " + cur + ", " + n)
     eEmit(st, "br i1 " + cmp + ", label %" + ibL + ", label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, ibL)
     zv = eTmp(st)
     eEmit(st, zv + " = call ptr @zero_int(i64 " + cur + ")")
@@ -1943,9 +2021,9 @@ func eEach(st, node): {
     pushLoop(st, endL, iiL)
     eScopedStmts(st, body)
     popLoop(st)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + iiL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, iiL)
     c2 = eTmp(st)
     eEmit(st, c2 + " = load i64, ptr " + li)
@@ -1953,12 +2031,12 @@ func eEach(st, node): {
     eEmit(st, nx + " = add i64 " + c2 + ", 1")
     eEmit(st, "store i64 " + nx + ", ptr " + li)
     eEmit(st, "br label %" + icL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, chkL)
     isStr = eTmp(st)
     eEmit(st, isStr + " = icmp eq i32 " + tag + ", 4")
     eEmit(st, "br i1 " + isStr + ", label %" + strL + ", label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, strL)
     sn = eTmp(st)
     eEmit(st, sn + " = call i64 @zero_str_char_count(ptr " + iv + ")")
@@ -1968,14 +2046,14 @@ func eEach(st, node): {
     sbL = eLabel(st, "esb")
     siL = eLabel(st, "esi")
     eEmit(st, "br label %" + scL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, scL)
     cs = eTmp(st)
     eEmit(st, cs + " = load i64, ptr " + si)
     cmps = eTmp(st)
     eEmit(st, cmps + " = icmp slt i64 " + cs + ", " + sn)
     eEmit(st, "br i1 " + cmps + ", label %" + sbL + ", label %" + endL)
-    listSet(st, 10, 1)
+    st[10] = 1
     eBlock(st, sbL)
     chv = eTmp(st)
     eEmit(st, chv + " = call ptr @zero_str_char_at(ptr " + iv + ", i64 " + cs + ")")
@@ -1983,9 +2061,9 @@ func eEach(st, node): {
     pushLoop(st, endL, siL)
     eScopedStmts(st, body)
     popLoop(st)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + siL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, siL)
     cs2 = eTmp(st)
     eEmit(st, cs2 + " = load i64, ptr " + si)
@@ -1993,86 +2071,96 @@ func eEach(st, node): {
     eEmit(st, ns + " = add i64 " + cs2 + ", 1")
     eEmit(st, "store i64 " + ns + ", ptr " + si)
     eEmit(st, "br label %" + scL)
-    listSet(st, 10, 1)
+    st[10] = 1
     popVarsTo(st, vmark)
     eBlock(st, endL)
 }
 
 func eSwitch(st, node): {
-    valN = listGet(node, 1)
-    arms = listGet(node, 2)
-    defBody = listGet(node, 3)
-    hasDef = listGet(node, 4)
+    valN = node[1]
+    arms = node[2]
+    defBody = node[3]
+    hasDef = node[4]
     v = eExpr(st, valN)
     endL = eLabel(st, "swend")
     i = 0
     while i < listLen(arms):
-        arm = listGet(arms, i)
-        av = eExpr(st, listGet(arm, 0))
+        arm = arms[i]
+        av = eExpr(st, arm[0])
         eq = eTmp(st)
         eEmit(st, eq + " = call ptr @zero_eq(ptr " + v + ", ptr " + av + ")")
         cond = eTruthy(st, eq)
         armL = eLabel(st, "swarm")
         nextL = eLabel(st, "swnext")
         eEmit(st, "br i1 " + cond + ", label %" + armL + ", label %" + nextL)
-        listSet(st, 10, 1)
+        st[10] = 1
         eBlock(st, armL)
-        eScopedStmts(st, listGet(arm, 1))
-        if listGet(st, 10) == 0:
+        eScopedStmts(st, arm[1])
+        if st[10] == 0:
             eEmit(st, "br label %" + endL)
-            listSet(st, 10, 1)
+            st[10] = 1
         eBlock(st, nextL)
         i = i + 1
     if hasDef == 1:
         eScopedStmts(st, defBody)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "br label %" + endL)
-        listSet(st, 10, 1)
+        st[10] = 1
     eBlock(st, endL)
 }
 
+func flattenIndex(node, indices): {
+    k = node[0]
+    if k == 2: return node[1]
+    if k == 11:
+        root = flattenIndex(node[1], indices)
+        indices[listLen(indices)] = node[2]
+        return root
+    return NULL
+}
+
 func eStmt(st, node): {
-    kind = listGet(node, 0)
+    kind = node[0]
     loc = nodeLoc(node)
-    if (kind == 4 or kind == 5 or kind == 6 or kind == 9 or kind == 10) and !listHas(listGet(st, 16), "control"):
+    if (kind == 4 or kind == 5 or kind == 6 or kind == 9 or kind == 10) and !listHas(st[16], "control"):
         failLoc(loc, "control flow requires 'import control' at the top of the file")
     if kind == 1:
-        varName = listGet(node, 1)
-        v = eExpr(st, listGet(node, 2))
-        isConst = listGet(node, 3)
+        varName = node[1]
+        v = eExpr(st, node[2])
+        isConst = node[3]
         existing = eVarFind(st, varName)
         if isConst == 1:
             if existing != NULL:
                 failLoc(loc, "cannot redeclare variable '" + varName + "' as const")
             slot = eVarSlot(st, varName, 1, loc)
-            listPush(listGet(st, 15), slot)
+            st[15][listLen(st[15])] = slot
             eEmit(st, "store ptr " + v + ", ptr " + slot)
         else:
-            if existing != NULL and listHas(listGet(st, 15), existing):
+            if existing != NULL and listHas(st[15], existing):
                 failLoc(loc, "cannot assign to const variable '" + varName + "'")
             slot = eVarSlot(st, varName, 1, loc)
             eEmit(st, "store ptr " + v + ", ptr " + slot)
         return NULL
     if kind == 2:
-        eExpr(st, listGet(node, 1))
+        eExpr(st, node[1])
         return NULL
     if kind == 3:
-        valNode = listGet(node, 1)
-        if listGet(st, 11) == 0:
-            rt = listGet(st, 12)
+        valNode = node[1]
+        if st[11] == 0:
+            rt = st[12]
             lt = literalType(valNode)
             if rt != "" and lt != "" and rt != lt:
                 failLoc(loc, "function returns " + lt + ", but declared to return " + rt)
         v = eExpr(st, valNode)
-        if listGet(st, 11) == 1:
+        if st[11] == 1:
             eEmit(st, "ret i32 0")
         else:
-            rt = listGet(st, 12)
+            rt = st[12]
             tc = typeCode(rt)
             if tc > 0:
                 eEmit(st, "call void @zero_check_type(ptr " + v + ", i32 " + tc + ")")
             eEmit(st, "ret ptr " + v)
-        listSet(st, 10, 1)
+        st[10] = 1
         return NULL
     if kind == 4:
         eIf(st, node)
@@ -2085,11 +2173,11 @@ func eStmt(st, node): {
         return NULL
     if kind == 7:
         eEmit(st, "br label %" + loopBreakLabel(st, loc))
-        listSet(st, 10, 1)
+        st[10] = 1
         return NULL
     if kind == 8:
         eEmit(st, "br label %" + loopContinueLabel(st, loc))
-        listSet(st, 10, 1)
+        st[10] = 1
         return NULL
     if kind == 9:
         eEach(st, node)
@@ -2098,72 +2186,119 @@ func eStmt(st, node): {
         eSwitch(st, node)
         return NULL
     if kind == 11:
-        eScopedStmts(st, listGet(node, 1))
+        eScopedStmts(st, node[1])
+        return NULL
+    if kind == 12:
+        varName = node[1]
+        existing = eVarFind(st, varName)
+        if existing != NULL and listHas(st[15], existing):
+            failLoc(loc, "cannot assign to const variable '" + varName + "'")
+        slot = eVarSlot(st, varName, 1, loc)
+        v = eTmp(st)
+        eEmit(st, v + " = call ptr @zero_list_new()")
+        eEmit(st, "store ptr " + v + ", ptr " + slot)
+        return NULL
+    if kind == 13:
+        target = node[1]
+        opKind = node[2]
+        rhsNode = node[3]
+        list indices
+        rootName = flattenIndex(target, indices)
+        if rootName == NULL or listLen(indices) < 1:
+            failLoc(loc, "indexed assignment target must start with a variable")
+        slot = eVarSlot(st, rootName, 0, loc)
+        cur = eTmp(st)
+        eEmit(st, cur + " = load ptr, ptr " + slot)
+        i = 0
+        while i < listLen(indices) - 1:
+            iv = eExpr(st, indices[i])
+            child = eTmp(st)
+            eEmit(st, child + " = call ptr @zero_list_child(ptr " + cur + ", ptr " + iv + ")")
+            cur = child
+            i = i + 1
+        lastIdx = eExpr(st, indices[listLen(indices) - 1])
+        if opKind == "":
+            rhs = eExpr(st, rhsNode)
+            eEmit(st, "call ptr @zero_list_set(ptr " + cur + ", ptr " + lastIdx + ", ptr " + rhs + ")")
+        else:
+            old = eTmp(st)
+            eEmit(st, old + " = call ptr @zero_list_get(ptr " + cur + ", ptr " + lastIdx + ")")
+            rhs = eExpr(st, rhsNode)
+            sym = opSymbol(opKind)
+            if sym == "":
+                failLoc(loc, "unknown assignment operator '" + opKind + "'")
+            nv = eTmp(st)
+            eEmit(st, nv + " = call ptr @" + sym + "(ptr " + old + ", ptr " + rhs + ")")
+            eEmit(st, "call ptr @zero_list_set(ptr " + cur + ", ptr " + lastIdx + ", ptr " + nv + ")")
         return NULL
     failLoc(loc, "unknown statement kind " + kind)
     return NULL
 }
 
 func eResetFn(st): {
-    listSet(st, 2, 0)
-    listSet(st, 3, 0)
-    listSet(st, 5, sbNew())
-    listSet(st, 6, sbNew())
-    listSet(st, 7, listNew())
-    listSet(st, 8, listNew())
-    listSet(st, 9, listNew())
-    listSet(st, 10, 0)
-    listSet(st, 11, 0)
-    listSet(st, 12, "")
-    listSet(st, 15, listNew())
+    list vars
+    list slots
+    list loops
+    list consts
+    st[2] = 0
+    st[3] = 0
+    st[5] = sbNew()
+    st[6] = sbNew()
+    st[7] = vars
+    st[8] = slots
+    st[9] = loops
+    st[10] = 0
+    st[11] = 0
+    st[12] = ""
+    st[15] = consts
 }
 
 func eFunction(st, fnode): {
     floc = nodeLoc(fnode)
-    fname = listGet(fnode, 0)
-    params = listGet(fnode, 1)
-    ptypes = listGet(fnode, 2)
-    retType = listGet(fnode, 3)
-    body = listGet(fnode, 4)
+    fname = fnode[0]
+    params = fnode[1]
+    ptypes = fnode[2]
+    retType = fnode[3]
+    body = fnode[4]
     eResetFn(st)
-    listSet(st, 12, retType)
+    st[12] = retType
     pdecl = sbNew()
     i = 0
     while i < listLen(params):
         if i > 0: sbAppend(pdecl, ", ")
         sbAppend(pdecl, "ptr %arg" + i)
         slot = eAlloca(st, "ptr")
-        eDeclareVar(st, listGet(params, i), slot)
+        eDeclareVar(st, params[i], slot)
         eEmit(st, "store ptr %arg" + i + ", ptr " + slot)
         i = i + 1
     i = 0
     while i < listLen(params):
-        tc = typeCode(listGet(ptypes, i))
+        tc = typeCode(ptypes[i])
         if tc > 0:
-            slotc = eVarSlot(st, listGet(params, i), 0, floc)
+            slotc = eVarSlot(st, params[i], 0, floc)
             vc = eTmp(st)
             eEmit(st, vc + " = load ptr, ptr " + slotc)
             eEmit(st, "call void @zero_check_type(ptr " + vc + ", i32 " + tc + ")")
         i = i + 1
     eScopedStmts(st, body)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         nilv = eTmp(st)
         eEmit(st, nilv + " = call ptr @zero_nil()")
-        rtc = typeCode(listGet(st, 12))
+        rtc = typeCode(st[12])
         if rtc > 0:
             eEmit(st, "call void @zero_check_type(ptr " + nilv + ", i32 " + rtc + ")")
         eEmit(st, "ret ptr " + nilv)
-        listSet(st, 10, 1)
-    out = listGet(st, 0)
+        st[10] = 1
+    out = st[0]
     sbAppend(out, "define ptr " + llvmSymbol(fname) + "(" + sbFinish(pdecl) + ") {\n")
     sbAppend(out, "entry:\n")
-    sbAppend(out, sbFinish(listGet(st, 5)))
-    sbAppend(out, sbFinish(listGet(st, 6)))
+    sbAppend(out, sbFinish(st[5]))
+    sbAppend(out, sbFinish(st[6]))
     sbAppend(out, "}\n\n")
 }
 
 func eMainWrapper(st): {
-    out = listGet(st, 0)
+    out = st[0]
     sbAppend(out, "define i32 @main(i32 %argc, ptr %argv) {\n")
     sbAppend(out, "entry:\n")
     sbAppend(out, "  call void @zero_set_args(i32 %argc, ptr %argv)\n")
@@ -2217,6 +2352,13 @@ func ePrelude(out): {
     sbAppend(out, "declare ptr @zero_boot_write_file(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_exit(ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_eprint(ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_new()\n")
+    sbAppend(out, "declare ptr @zero_list_get(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_set(ptr, ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_child(ptr, ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_len(ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_pop(ptr)\n")
+    sbAppend(out, "declare ptr @zero_list_sort(ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_list_new()\n")
     sbAppend(out, "declare ptr @zero_boot_list_push(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_list_len(ptr)\n")
@@ -2287,24 +2429,24 @@ func ePrelude(out): {
 
 func eMainTop(st, tops): {
     eResetFn(st)
-    listSet(st, 11, 1)
+    st[11] = 1
     eEmit(st, "call void @zero_set_args(i32 %argc, ptr %argv)")
     eScopedStmts(st, tops)
-    if listGet(st, 10) == 0:
+    if st[10] == 0:
         eEmit(st, "ret i32 0")
-        listSet(st, 10, 1)
-    out = listGet(st, 0)
+        st[10] = 1
+    out = st[0]
     sbAppend(out, "define i32 @main(i32 %argc, ptr %argv) {\n")
     sbAppend(out, "entry:\n")
-    sbAppend(out, sbFinish(listGet(st, 5)))
-    sbAppend(out, sbFinish(listGet(st, 6)))
+    sbAppend(out, sbFinish(st[5]))
+    sbAppend(out, sbFinish(st[6]))
     sbAppend(out, "}\n")
 }
 
 func listHas(items, value): {
     i = 0
     while i < listLen(items):
-        if listGet(items, i) == value:
+        if items[i] == value:
             return true
         i = i + 1
     return false
@@ -2387,7 +2529,7 @@ func normalizePath(path): {
             else:
                 prefix = "/"
     i = j
-    parts = listNew()
+    list parts
     while i < n:
         while i < n and isPathSep(byteAt(path, i)):
             i = i + 1
@@ -2398,19 +2540,19 @@ func normalizePath(path): {
             seg = byteSubstr(path, start, i - start)
             if seg != ".":
                 if seg == "..":
-                    if listLen(parts) > 0 and listGet(parts, listLen(parts) - 1) != "..":
+                    if listLen(parts) > 0 and parts[listLen(parts) - 1] != "..":
                         listPop(parts)
                     else:
                         if !absolute:
-                            listPush(parts, "..")
+                            parts[listLen(parts)] = ".."
                 else:
-                    listPush(parts, seg)
+                    parts[listLen(parts)] = seg
     out = prefix
     k = 0
     while k < listLen(parts):
         if out != "" and !strEndsWith(out, "/"):
             out = out + "/"
-        out = out + listGet(parts, k)
+        out = out + parts[k]
         k = k + 1
     if out == "":
         return "."
@@ -2420,14 +2562,14 @@ func normalizePath(path): {
 func loadImports(baseDir, imports, funcs, loaded, stdBase, allImports, depth): {
     i = 0
     while i < listLen(imports):
-        inode = listGet(imports, i)
-        name = listGet(inode, 0)
-        iloc = makeLoc(listGet(inode, 1), listGet(inode, 2), listGet(inode, 3), listGet(inode, 4))
+        inode = imports[i]
+        name = inode[0]
+        iloc = makeLoc(inode[1], inode[2], inode[3], inode[4])
         i = i + 1
         if depth >= 32:
             failLoc(iloc, "import nesting is too deep")
         if !listHas(allImports, name):
-            listPush(allImports, name)
+            allImports[listLen(allImports)] = name
         if !headerIgnored(name):
             if headerRustOnly(name):
                 failLoc(iloc, "header '" + name + "' needs the Rust backend")
@@ -2457,7 +2599,7 @@ func loadImports(baseDir, imports, funcs, loaded, stdBase, allImports, depth): {
                     if !listHas(loaded, path):
                         if listLen(loaded) >= 128:
                             failLoc(iloc, "too many imported headers")
-                        listPush(loaded, path)
+                        loaded[listLen(loaded)] = path
                         hsrc = readFile(path)
                         if hsrc == NULL:
                             failLoc(iloc, "cannot read header '" + path + "'")
@@ -2465,28 +2607,28 @@ func loadImports(baseDir, imports, funcs, loaded, stdBase, allImports, depth): {
                             failLoc(iloc, "source file is too large")
                         hctx = newCtx(lex(hsrc, path), path, hsrc)
                         hprog = parseProgram(hctx)
-                        himports = listGet(hprog, 0)
-                        hfuncs = listGet(hprog, 1)
+                        himports = hprog[0]
+                        hfuncs = hprog[1]
                         j = 0
                         while j < listLen(hfuncs):
-                            hf = listGet(hfuncs, j)
-                            if listGet(hf, 0) != "main":
-                                listPush(funcs, hf)
+                            hf = hfuncs[j]
+                            if hf[0] != "main":
+                                funcs[listLen(funcs)] = hf
                             j = j + 1
                         loadImports(dirName(path), himports, funcs, loaded, stdBase, allImports, depth + 1)
 }
 
 func compileProgram(prog, inputPath, inputSrc): {
-    imports = listGet(prog, 0)
-    funcs = listGet(prog, 1)
-    tops = listGet(prog, 2)
+    imports = prog[0]
+    funcs = prog[1]
+    tops = prog[2]
     hasMain = 0
     mainLoc = NULL
     i = 0
     while i < listLen(funcs):
-        fnode = listGet(funcs, i)
-        if listGet(fnode, 0) == "main":
-            if listLen(listGet(fnode, 1)) != 0:
+        fnode = funcs[i]
+        if fnode[0] == "main":
+            if listLen(fnode[1]) != 0:
                 failLoc(nodeLoc(fnode), "func main must take no parameters")
             hasMain = 1
             mainLoc = nodeLoc(fnode)
@@ -2496,36 +2638,36 @@ func compileProgram(prog, inputPath, inputSrc): {
     if listLen(tops) == 0 and hasMain == 0:
         failAt(inputPath, inputSrc, 1, 0, "missing func main() or top-level statements")
     inDir = dirName(inputPath)
-    allFuncs = listNew()
+    list allFuncs
     i = 0
     while i < listLen(funcs):
-        listPush(allFuncs, listGet(funcs, i))
+        allFuncs[listLen(allFuncs)] = funcs[i]
         i = i + 1
-    loaded = listNew()
-    allImports = listNew()
+    list loaded
+    list allImports
     loadImports(inDir, imports, allFuncs, loaded, findStdDir(inDir), allImports, 0)
     st = newEmitter()
-    listSet(st, 16, allImports)
-    fnames = listGet(st, 13)
-    farities = listGet(st, 14)
-    fptypes = listGet(st, 17)
-    frettypes = listGet(st, 18)
-    seenFns = listNew()
+    st[16] = allImports
+    fnames = st[13]
+    farities = st[14]
+    fptypes = st[17]
+    frettypes = st[18]
+    list seenFns
     i = 0
     while i < listLen(allFuncs):
-        fnode = listGet(allFuncs, i)
-        fname = listGet(fnode, 0)
+        fnode = allFuncs[i]
+        fname = fnode[0]
         if listHas(seenFns, fname):
             failLoc(nodeLoc(fnode), "duplicate function '" + fname + "'")
-        listPush(seenFns, fname)
-        listPush(fnames, fname)
-        listPush(farities, listLen(listGet(fnode, 1)))
-        listPush(fptypes, listGet(fnode, 2))
-        listPush(frettypes, listGet(fnode, 3))
+        seenFns[listLen(seenFns)] = fname
+        fnames[listLen(fnames)] = fname
+        farities[listLen(farities)] = listLen(fnode[1])
+        fptypes[listLen(fptypes)] = fnode[2]
+        frettypes[listLen(frettypes)] = fnode[3]
         i = i + 1
     i = 0
     while i < listLen(allFuncs):
-        eFunction(st, listGet(allFuncs, i))
+        eFunction(st, allFuncs[i])
         i = i + 1
     if listLen(tops) > 0:
         eMainTop(st, tops)
@@ -2534,9 +2676,9 @@ func compileProgram(prog, inputPath, inputSrc): {
     out = sbNew()
     ePrelude(out)
     sbAppend(out, "\n")
-    sbAppend(out, sbFinish(listGet(st, 1)))
+    sbAppend(out, sbFinish(st[1]))
     sbAppend(out, "\n")
-    sbAppend(out, sbFinish(listGet(st, 0)))
+    sbAppend(out, sbFinish(st[0]))
     return sbFinish(out)
 }
 

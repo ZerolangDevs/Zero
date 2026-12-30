@@ -1,0 +1,119 @@
+// bootstrap/examples/lists.zero —— 列表、多维索引与 Timsort 示例
+import io
+import control
+
+func append(x, v): {
+    x[listLen(x)] = v
+}
+
+list marks
+marks[3] = 4
+marks[1] = 2
+marks[0] = 3
+marks[2] = 1
+marks[1] += 10
+marks[2] *= 3
+marks[0] -= 1
+append(marks, 5)
+sort(marks)
+i = 0
+while i < listLen(marks):
+    print("{} ", marks[i])
+    i += 1
+print("|{}\n", marks[99])
+
+list m
+m[2][1] = "deep"
+m[0][0] = "top"
+m[0][1] = "x"
+print("{}|{}|{}\n", m[2][1], m[0][0], m[5][0])
+
+list words
+words[0] = "pear"
+words[1] = "apple"
+words[2] = "zoo"
+words[3] = "banana"
+words[4] = "apple"
+sort(words)
+i = 0
+while i < listLen(words):
+    print("{} ", words[i])
+    i += 1
+print("\n")
+
+list big
+n = 300
+seed = 12345
+i = 0
+while i < n:
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    if i % 3 == 0:
+        big[i] = 600 - i
+    else_if i % 3 == 1:
+        big[i] = seed % 89
+    else:
+        big[i] = 600 - i
+    i += 1
+sort(big)
+i = 0
+sum = 0
+prev = -1000000
+ok = 1
+while i < n:
+    v = big[i]
+    if v < prev:
+        ok = 0
+    prev = v
+    sum = (sum * 31 + v) % 1000000007
+    i += 1
+print("{}|{}|{}\n", ok, listLen(big), sum)
+
+list st
+st[0] = 10
+st[1] = 20
+st[2] = 30
+p = listPop(st)
+print("{}|{}|{}\n", p, listLen(st), st[1])
+
+list fs
+fs[0] = 0.0
+fs[1] = -0.0
+fs[2] = 0.0
+sort(fs)
+print("{}\n", fs)
+
+list cyc
+cyc[0] = cyc
+print("{}\n", cyc)
+
+list rev
+i = 0
+while i < 257:
+    rev[i] = 257 - i
+    i += 1
+sort(rev)
+print("{}|{}|{}\n", rev[0], rev[128], rev[256])
+
+list ordered
+i = 0
+while i < 129:
+    ordered[i] = i
+    i += 1
+sort(ordered)
+print("{}|{}\n", ordered[0], ordered[128])
+
+list mixed
+mixed[0] = "b"
+mixed[1] = 2
+mixed[2] = 1
+mixed[3] = "a"
+mixed[4] = NULL
+mixed[5] = true
+mixed[6] = false
+sort(mixed)
+print("{}\n", mixed)
+
+list fresh
+fresh[0] = 1
+list fresh
+print("{}|{}\n", listLen(fresh), fresh[0])

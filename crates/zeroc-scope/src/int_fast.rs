@@ -168,7 +168,9 @@ fn stmt_int(
             kind: ScopeKind::LowLevel,
             ..
         }
-        | Stmt::WinCreate { .. } => false,
+        | Stmt::WinCreate { .. }
+        | Stmt::ListDecl { .. }
+        | Stmt::IndexAssign { .. } => false,
         Stmt::Try { .. } => false,
     }
 }
@@ -182,6 +184,7 @@ fn expr_int(
 ) -> bool {
     match e {
         Expr::Int(..) | Expr::Ident(..) => true,
+        Expr::Index { .. } => false,
         Expr::Binary { op, lhs, rhs, .. } => {
             matches!(
                 op,
@@ -205,6 +208,9 @@ fn expr_int(
             matches!(op, UnOp::Neg | UnOp::Not) && expr_int(operand, fns, callable, memo, current)
         }
         Expr::Call { callee, args, .. } => {
+            if matches!(callee.as_str(), "sort" | "listLen" | "listPop") {
+                return false;
+            }
             args.iter()
                 .all(|a| expr_int(a, fns, callable, memo, current))
                 && (has_native_variant(callee, callable)

@@ -149,3 +149,33 @@ fn generated_runtime_errors_follow_selected_language() {
     assert!(stderr.contains("类型错误"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_errors_follow_language() {
+    let dir = temp_dir("list_errors");
+    let config = dir.join("settings.toml");
+
+    let bad_name = dir.join("list_name.zero");
+    std::fs::write(&bad_name, "list\n").unwrap();
+    let out = run_zero(
+        &["--lang", "zh-CN", bad_name.to_str().unwrap(), "-errors"],
+        &config,
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("期望") && stdout.contains("列表名"),
+        "{stdout}"
+    );
+
+    let bad_const = dir.join("list_const.zero");
+    std::fs::write(&bad_const, "xs[0] = 1<const>\n").unwrap();
+    let out = run_zero(
+        &["--lang", "zh-CN", bad_const.to_str().unwrap(), "-errors"],
+        &config,
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("仅可用于变量赋值"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

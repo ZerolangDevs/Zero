@@ -42,6 +42,7 @@ const FRAGMENTS: &[&str] = &[
     "highlevel",
     "lowlevel",
     "import",
+    "list",
     "io",
     "control",
     "boot",

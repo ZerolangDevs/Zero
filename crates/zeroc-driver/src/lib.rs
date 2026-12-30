@@ -327,6 +327,10 @@ fn stmt_reason(s: &ast::Stmt, io: bool) -> Option<&'static str> {
         Stmt::Assign { value, .. } => expr_reason(value, io),
         Stmt::Expr(e) => expr_reason(e, io),
         Stmt::Return { value } => value.as_ref().and_then(|e| expr_reason(e, io)),
+        Stmt::ListDecl { .. } => None,
+        Stmt::IndexAssign { target, value, .. } => {
+            expr_reason(target, io).or_else(|| expr_reason(value, io))
+        }
         Stmt::WinCreate { .. } => Some("win"),
         Stmt::Break { .. } | Stmt::Continue { .. } => None,
         Stmt::Scope { kind, block, .. } => match kind {
@@ -401,6 +405,7 @@ fn expr_reason(e: &ast::Expr, io: bool) -> Option<&'static str> {
         Expr::WinOp { .. } => Some("win"),
         Expr::Binary { lhs, rhs, .. } => expr_reason(lhs, io).or_else(|| expr_reason(rhs, io)),
         Expr::Unary { operand, .. } => expr_reason(operand, io),
+        Expr::Index { base, index, .. } => expr_reason(base, io).or_else(|| expr_reason(index, io)),
     }
 }
 

@@ -57,6 +57,12 @@ the OS whenever you need it.
   no type annotations required (`name = value<const>` makes it immutable).
   Assignment updates the nearest existing binding across scopes (so loops
   can accumulate), creating a new variable only when none exists.
+- **Lists & sorting** — `list xs` creates an empty list; `xs[i] = value`
+  auto-extends on write, nested `xs[i][j] = value` auto-creates missing
+  sublists, out-of-range reads return `NULL`, and `xs[i] += n` / `-=` / `*=`
+  mutate in place. `sort(xs)` performs an in-place stable **Timsort**;
+  `listLen(xs)` and `listPop(xs)` are core helpers. Lists are shared handles,
+  so passing one to a function lets the callee mutate the caller's list.
 - **Scope mechanism** — default `highlevel` scope, explicit `scope highlevel
   { ... }` / `scope lowlevel { ... }` blocks, and raw Rust via `call_rust`.
 - **Three built-in low-level hooks**:

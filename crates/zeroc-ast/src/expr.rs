@@ -85,6 +85,12 @@ pub enum Expr {
         operand: Box<Expr>,
         span: Span,
     },
+    /// List indexing: `base[index]` (nested for multi-dimensional access).
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -102,7 +108,8 @@ impl Expr {
             | Expr::ServerCall { span: s, .. }
             | Expr::WinOp { span: s, .. }
             | Expr::Binary { span: s, .. }
-            | Expr::Unary { span: s, .. } => *s,
+            | Expr::Unary { span: s, .. }
+            | Expr::Index { span: s, .. } => *s,
         }
     }
 }

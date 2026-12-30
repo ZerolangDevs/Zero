@@ -29,6 +29,7 @@ pub enum TokKind {
     Try,
     Catch,
     Import,
+    List,
     Scope,
     HighLevel,
     LowLevel,
@@ -40,6 +41,8 @@ pub enum TokKind {
     Or,
 
     // Symbols
+    LBracket,
+    RBracket,
     LBrace,
     RBrace,
     LParen,

@@ -184,6 +184,13 @@ declare ptr @zero_boot_read_file(ptr)
 declare ptr @zero_boot_write_file(ptr, ptr)
 declare ptr @zero_boot_exit(ptr)
 declare ptr @zero_boot_eprint(ptr)
+declare ptr @zero_list_new()
+declare ptr @zero_list_get(ptr, ptr)
+declare ptr @zero_list_set(ptr, ptr, ptr)
+declare ptr @zero_list_child(ptr, ptr)
+declare ptr @zero_list_len(ptr)
+declare ptr @zero_list_pop(ptr)
+declare ptr @zero_list_sort(ptr)
 declare ptr @zero_boot_list_new()
 declare ptr @zero_boot_list_push(ptr, ptr)
 declare ptr @zero_boot_list_len(ptr)
@@ -314,6 +321,9 @@ fn is_reserved_builtin(name: &str) -> bool {
             | "set_stream"
             | "streaming"
             | "stop_streaming"
+            | "sort"
+            | "listLen"
+            | "listPop"
     )
 }
 
@@ -646,30 +656,45 @@ struct ForScan<'a> {
     assignments: Vec<(String, &'a Expr)>,
     inner_decls: HashSet<String>,
     idents: HashSet<String>,
+    /// Any list syntax disables the numeric `for` unboxing fast path.
+    has_list: bool,
 }
 
-fn scan_expr_idents(e: &Expr, out: &mut HashSet<String>) {
+/// Record identifiers used by an expression. Returns true when the expression
+/// contains list indexing (which forces the boxed loop path).
+fn scan_expr_idents(e: &Expr, out: &mut HashSet<String>) -> bool {
     match e {
         Expr::Ident(n, _) => {
             out.insert(n.clone());
+            false
         }
-        Expr::Int(..) | Expr::Float(..) | Expr::Str(..) | Expr::Bool(..) | Expr::Nil(_) => {}
+        Expr::Int(..) | Expr::Float(..) | Expr::Str(..) | Expr::Bool(..) | Expr::Nil(_) => false,
         Expr::Call { args, .. } | Expr::NetCall { args, .. } | Expr::ServerCall { args, .. } => {
+            let mut has_list = false;
             for a in args {
-                scan_expr_idents(a, out);
+                has_list |= scan_expr_idents(a, out);
             }
+            has_list
         }
         Expr::TypeTo { value, .. } => scan_expr_idents(value, out),
         Expr::WinOp { args, .. } => {
+            let mut has_list = false;
             for (_, a) in args {
-                scan_expr_idents(a, out);
+                has_list |= scan_expr_idents(a, out);
             }
+            has_list
         }
         Expr::Binary { lhs, rhs, .. } => {
-            scan_expr_idents(lhs, out);
-            scan_expr_idents(rhs, out);
+            let left = scan_expr_idents(lhs, out);
+            let right = scan_expr_idents(rhs, out);
+            left || right
         }
         Expr::Unary { operand, .. } => scan_expr_idents(operand, out),
+        Expr::Index { base, index, .. } => {
+            scan_expr_idents(base, out);
+            scan_expr_idents(index, out);
+            true
+        }
     }
 }
 
@@ -678,17 +703,26 @@ fn scan_stmt_for<'a>(stmt: &'a Stmt, scan: &mut ForScan<'a>) {
         Stmt::Assign { name, value, .. } => {
             scan.idents.insert(name.clone());
             scan.assignments.push((name.clone(), value));
+            scan.has_list |= scan_expr_idents(value, &mut scan.idents);
+        }
+        Stmt::ListDecl { name, .. } => {
+            scan.inner_decls.insert(name.clone());
+            scan.has_list = true;
+        }
+        Stmt::IndexAssign { target, value, .. } => {
+            scan.has_list = true;
+            scan_expr_idents(target, &mut scan.idents);
             scan_expr_idents(value, &mut scan.idents);
         }
-        Stmt::Expr(e) => scan_expr_idents(e, &mut scan.idents),
+        Stmt::Expr(e) => scan.has_list |= scan_expr_idents(e, &mut scan.idents),
         Stmt::Return { value } => {
             if let Some(e) = value {
-                scan_expr_idents(e, &mut scan.idents);
+                scan.has_list |= scan_expr_idents(e, &mut scan.idents);
             }
         }
         Stmt::WinCreate { args, .. } => {
             for (_, e) in args {
-                scan_expr_idents(e, &mut scan.idents);
+                scan.has_list |= scan_expr_idents(e, &mut scan.idents);
             }
         }
         Stmt::Break { .. } | Stmt::Continue { .. } => {}
@@ -699,10 +733,10 @@ fn scan_stmt_for<'a>(stmt: &'a Stmt, scan: &mut ForScan<'a>) {
             else_ifs,
             else_branch,
         } => {
-            scan_expr_idents(cond, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(cond, &mut scan.idents);
             scan_block_for(then, scan);
             for (c, b) in else_ifs {
-                scan_expr_idents(c, &mut scan.idents);
+                scan.has_list |= scan_expr_idents(c, &mut scan.idents);
                 scan_block_for(b, scan);
             }
             if let Some(b) = else_branch {
@@ -710,7 +744,7 @@ fn scan_stmt_for<'a>(stmt: &'a Stmt, scan: &mut ForScan<'a>) {
             }
         }
         Stmt::While { cond, body } => {
-            scan_expr_idents(cond, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(cond, &mut scan.idents);
             scan_block_for(body, scan);
         }
         Stmt::For {
@@ -722,14 +756,14 @@ fn scan_stmt_for<'a>(stmt: &'a Stmt, scan: &mut ForScan<'a>) {
             ..
         } => {
             scan.inner_decls.insert(var.clone());
-            scan_expr_idents(start, &mut scan.idents);
-            scan_expr_idents(end, &mut scan.idents);
-            scan_expr_idents(step, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(start, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(end, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(step, &mut scan.idents);
             scan_block_for(body, scan);
         }
         Stmt::Each { var, iter, body } => {
             scan.inner_decls.insert(var.clone());
-            scan_expr_idents(iter, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(iter, &mut scan.idents);
             scan_block_for(body, scan);
         }
         Stmt::Switch {
@@ -737,9 +771,9 @@ fn scan_stmt_for<'a>(stmt: &'a Stmt, scan: &mut ForScan<'a>) {
             arms,
             default,
         } => {
-            scan_expr_idents(value, &mut scan.idents);
+            scan.has_list |= scan_expr_idents(value, &mut scan.idents);
             for (v, b) in arms {
-                scan_expr_idents(v, &mut scan.idents);
+                scan.has_list |= scan_expr_idents(v, &mut scan.idents);
                 scan_block_for(b, scan);
             }
             if let Some(b) = default {
@@ -775,9 +809,24 @@ fn block_mentions(block: &Block, name: &str) -> bool {
         assignments: Vec::new(),
         inner_decls: HashSet::new(),
         idents: HashSet::new(),
+        has_list: false,
     };
     scan_block_for(block, &mut scan);
     scan.idents.contains(name)
+}
+
+/// Flatten a `base[i][j]...` chain into its root variable name and the
+/// index expressions in left-to-right order.
+fn flatten_index<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) -> Option<&'a str> {
+    match expr {
+        Expr::Ident(name, _) => Some(name.as_str()),
+        Expr::Index { base, index, .. } => {
+            let root = flatten_index(base, out)?;
+            out.push(index);
+            Some(root)
+        }
+        _ => None,
+    }
 }
 
 /// True when `e` only uses integer literals, identifiers and the operators
@@ -1491,6 +1540,24 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            Stmt::ListDecl { name, .. } => {
+                if self.fast_vars.contains_key(name) {
+                    return Err(Unsupported("list declaration in integer fast loop".into()));
+                }
+                let v = self.tmp();
+                self.emit(&format!("{v} = call ptr @zero_list_new()"));
+                if let Some(slot) = self.lookup(name) {
+                    self.emit(&format!("store ptr {v}, ptr {slot}"));
+                } else {
+                    let slot = self.declare_var(name);
+                    self.emit(&format!("store ptr {v}, ptr {slot}"));
+                }
+            }
+            Stmt::IndexAssign {
+                target, op, value, ..
+            } => {
+                self.gen_index_assign(target, *op, value)?;
+            }
             Stmt::Expr(e) => {
                 if !self.fast_vars.is_empty() && self.int_expr_ok(e) {
                     // Pure integer arithmetic as a statement has no observable
@@ -1574,6 +1641,73 @@ impl<'a> Gen<'a> {
             } => self.gen_switch(value, arms, default.as_ref())?,
             Stmt::Try { .. } => {
                 return Err(Unsupported("`try` / `catch`".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Emit `x[i][j] = value` (and `+=`/`-=`/`*=`) with automatic list
+    /// extension and automatic creation of missing intermediate lists.
+    fn gen_index_assign(
+        &mut self,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> Result<(), Unsupported> {
+        if !self.fast_vars.is_empty() {
+            return Err(Unsupported("list assignment in integer fast loop".into()));
+        }
+        let mut indices = Vec::new();
+        let Some(root) = flatten_index(target, &mut indices) else {
+            return Err(Unsupported(
+                "indexed assignment target must start with a variable".into(),
+            ));
+        };
+        if indices.is_empty() {
+            return Err(Unsupported("assignment target is not a list index".into()));
+        }
+        let Some(root_slot) = self.lookup(root) else {
+            return Err(Unsupported(format!("unknown variable '{root}'")));
+        };
+        let mut cur = self.tmp();
+        self.emit(&format!("{cur} = load ptr, ptr {root_slot}"));
+        let last = indices.len() - 1;
+        for (pos, index_expr) in indices.iter().enumerate() {
+            let idx = self.gen_expr(index_expr)?;
+            if pos < last {
+                let child = self.tmp();
+                self.emit(&format!(
+                    "{child} = call ptr @zero_list_child(ptr {cur}, ptr {idx})"
+                ));
+                cur = child;
+            } else if let Some(op) = op {
+                let old = self.tmp();
+                self.emit(&format!(
+                    "{old} = call ptr @zero_list_get(ptr {cur}, ptr {idx})"
+                ));
+                let rhs = self.gen_expr(value)?;
+                let sym = match op {
+                    BinOp::Add => "zero_add",
+                    BinOp::Sub => "zero_sub",
+                    BinOp::Mul => "zero_mul",
+                    _ => {
+                        return Err(Unsupported(
+                            "unsupported compound assignment operator".into(),
+                        ))
+                    }
+                };
+                let new_value = self.tmp();
+                self.emit(&format!(
+                    "{new_value} = call ptr @{sym}(ptr {old}, ptr {rhs})"
+                ));
+                self.emit(&format!(
+                    "call ptr @zero_list_set(ptr {cur}, ptr {idx}, ptr {new_value})"
+                ));
+            } else {
+                let rhs = self.gen_expr(value)?;
+                self.emit(&format!(
+                    "call ptr @zero_list_set(ptr {cur}, ptr {idx}, ptr {rhs})"
+                ));
             }
         }
         Ok(())
@@ -1960,8 +2094,12 @@ impl<'a> Gen<'a> {
             assignments: Vec::new(),
             inner_decls: HashSet::new(),
             idents: HashSet::new(),
+            has_list: false,
         };
         scan_block_for(body, &mut scan);
+        if scan.has_list {
+            return None;
+        }
 
         let loop_ok = !scan.inner_decls.contains(loop_var);
         let outer_ok = |n: &str| -> bool {
@@ -2444,6 +2582,15 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{t} = call ptr @{fname}(ptr {o})"));
                 Ok(t)
             }
+            Expr::Index { base, index, .. } => {
+                let list = self.gen_expr(base)?;
+                let idx = self.gen_expr(index)?;
+                let t = self.tmp();
+                self.emit(&format!(
+                    "{t} = call ptr @zero_list_get(ptr {list}, ptr {idx})"
+                ));
+                Ok(t)
+            }
         }
     }
 
@@ -2671,6 +2818,20 @@ impl<'a> Gen<'a> {
 
     fn gen_call(&mut self, callee: &str, args: &[Expr]) -> Result<String, Unsupported> {
         match callee {
+            "sort" | "listLen" | "listPop" => {
+                if args.len() != 1 {
+                    return Err(Unsupported(format!("{callee} takes exactly 1 argument")));
+                }
+                let list = self.gen_expr(&args[0])?;
+                let sym = match callee {
+                    "sort" => "zero_list_sort",
+                    "listLen" => "zero_list_len",
+                    _ => "zero_list_pop",
+                };
+                let t = self.tmp();
+                self.emit(&format!("{t} = call ptr @{sym}(ptr {list})"));
+                return Ok(t);
+            }
             "call_rust" => return Err(Unsupported("call_rust (raw Rust)".into())),
             "call_sys" => {
                 if args.len() != 1 {

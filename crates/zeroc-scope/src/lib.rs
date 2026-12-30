@@ -198,6 +198,40 @@ impl<'a> ScopeAnalyzer<'a> {
                     self.current_mut().symbols.insert(name.clone(), *is_const);
                 }
             }
+            Stmt::ListDecl { name, span } => {
+                let existing = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find_map(|sc| sc.symbols.get(name).copied());
+                if existing == Some(true) {
+                    return Err(self.err(
+                        format!("cannot assign to immutable variable '{name}'"),
+                        *span,
+                    ));
+                }
+                if existing.is_none() {
+                    self.current_mut().symbols.insert(name.clone(), false);
+                }
+            }
+            Stmt::IndexAssign {
+                target,
+                value,
+                span,
+                ..
+            } => {
+                let Some(root) = index_root_ident(target) else {
+                    return Err(self.err(
+                        "indexed assignment target must start with a variable",
+                        *span,
+                    ));
+                };
+                if self.resolve(root).is_none() {
+                    return Err(self.err(format!("undefined variable '{root}'"), *span));
+                }
+                self.analyze_expr(target)?;
+                self.analyze_expr(value)?;
+            }
             Stmt::Expr(expr) => {
                 // Bare identifiers as statements are allowed (no-op).
                 self.analyze_expr(expr)?;
@@ -428,11 +462,21 @@ impl<'a> ScopeAnalyzer<'a> {
                 self.analyze_expr(rhs)
             }
             Expr::Unary { operand, .. } => self.analyze_expr(operand),
+            Expr::Index { base, index, .. } => {
+                self.analyze_expr(base)?;
+                self.analyze_expr(index)
+            }
         }
     }
 
     fn check_call(&self, callee: &str, args: &[Expr], span: &Span) -> Result<(), CompileError> {
         match callee {
+            "sort" | "listLen" | "listPop" => {
+                if args.len() != 1 {
+                    return Err(self.err(format!("{callee} takes exactly 1 argument"), *span));
+                }
+                Ok(())
+            }
             BUILTIN_CALL_RUST => {
                 if args.len() != 1 {
                     return Err(self.err(
@@ -703,6 +747,14 @@ impl<'a> ScopeAnalyzer<'a> {
     }
 }
 
+fn index_root_ident(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(name, _) => Some(name.as_str()),
+        Expr::Index { base, .. } => index_root_ident(base),
+        _ => None,
+    }
+}
+
 /// The static type of a literal expression, if it has one.
 fn literal_type(expr: &Expr) -> Option<ZType> {
     match expr {
@@ -952,5 +1004,41 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn list_declarations_indexes_and_builtins_are_checked() {
+        analyze("list xs\nxs[0] = 1\nxs[1][2] += 3\nsort(xs)\n", false).unwrap();
+
+        let err = analyze("xs[0] = 1\n", false).unwrap_err();
+        assert!(
+            err.message.contains("undefined variable 'xs'"),
+            "{}",
+            err.message
+        );
+
+        let err = analyze("x = 1<const>\nlist x\n", false).unwrap_err();
+        assert!(
+            err.message
+                .contains("cannot assign to immutable variable 'x'"),
+            "{}",
+            err.message
+        );
+
+        analyze("list xs\nlist xs\n", false).unwrap();
+
+        let err = analyze("list xs\nsort()\n", false).unwrap_err();
+        assert!(
+            err.message.contains("sort takes exactly 1 argument"),
+            "{}",
+            err.message
+        );
+
+        let err = analyze("list xs\nlistPop(xs, xs)\n", false).unwrap_err();
+        assert!(
+            err.message.contains("listPop takes exactly 1 argument"),
+            "{}",
+            err.message
+        );
     }
 }

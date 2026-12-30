@@ -186,6 +186,23 @@ impl Fmt {
                 is_const,
                 ..
             } => self.assign(name, value, *is_const),
+            Stmt::ListDecl { name, .. } => self.line(&format!("list {name}")),
+            Stmt::IndexAssign {
+                target, op, value, ..
+            } => {
+                let op_text = match op {
+                    None => "=",
+                    Some(BinOp::Add) => "+=",
+                    Some(BinOp::Sub) => "-=",
+                    Some(BinOp::Mul) => "*=",
+                    Some(_) => "=",
+                };
+                self.line(&format!(
+                    "{} {op_text} {}",
+                    self.expr(target, 0),
+                    self.expr(value, 0)
+                ));
+            }
             Stmt::Expr(e) => self.line(&self.expr(e, 0)),
             Stmt::Return { value } => match value {
                 Some(e) => self.line(&format!("return {}", self.expr(e, 0))),
@@ -418,6 +435,9 @@ impl Fmt {
                     s
                 }
             }
+            Expr::Index { base, index, .. } => {
+                format!("{}[{}]", self.expr(base, 8), self.expr(index, 0))
+            }
         }
     }
 
@@ -509,5 +529,14 @@ mod tests {
     fn lowlevel_raw_block_is_kept() {
         let out = fmt("scope lowlevel {\n    let x = 1;\n}\n");
         assert!(out.contains("scope lowlevel {\n    let x = 1;\n}\n"));
+    }
+
+    #[test]
+    fn list_syntax_formats() {
+        let out = fmt("list   xs\nxs[ 0 ]=1\nxs[1][2] += 3\nsort( xs )\n");
+        assert!(out.contains("list xs\n"), "{out}");
+        assert!(out.contains("xs[0] = 1\n"), "{out}");
+        assert!(out.contains("xs[1][2] += 3\n"), "{out}");
+        assert!(out.contains("sort(xs)\n"), "{out}");
     }
 }

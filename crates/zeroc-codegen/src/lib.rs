@@ -45,6 +45,8 @@ pub struct Codegen<'a> {
     /// Enclosing loop steps: `Some("inc;")` for `for` loops whose `continue`
     /// must advance the index first, `None` for ordinary loops.
     loop_steps: Vec<Option<String>>,
+    /// Monotonic id for compiler-generated list temporaries.
+    temp_id: usize,
 }
 
 /// Compile a program (plus everything loaded from its headers) to Rust.
@@ -72,6 +74,7 @@ pub fn generate(
             .map(|(k, v)| (k.clone(), v.params.len()))
             .collect(),
         loop_steps: Vec::new(),
+        temp_id: 0,
     };
 
     // 1. builtin header aliases -> `use` statements
@@ -223,6 +226,21 @@ impl<'a> Codegen<'a> {
                         self.line(&format!("{kw} {name}: {ty} = {expr};"));
                     }
                 }
+                Stmt::ListDecl { name, .. } => {
+                    let declared = self.blocks.iter().rev().any(|b| b.contains_key(name));
+                    if declared {
+                        self.line(&format!("{name} = __zero_list_new();"));
+                    } else {
+                        self.blocks
+                            .last_mut()
+                            .expect("block stack")
+                            .insert(name.clone(), false);
+                        self.line(&format!("let mut {name}: ZVal = __zero_list_new();"));
+                    }
+                }
+                Stmt::IndexAssign {
+                    target, op, value, ..
+                } => self.gen_index_assign(target, *op, value),
                 Stmt::Expr(expr) => {
                     let code = self.gen_expr(expr);
                     self.line(&format!("{code};"));
@@ -543,6 +561,59 @@ impl<'a> Codegen<'a> {
         self.blocks.pop();
     }
 
+    fn temp(&mut self, prefix: &str) -> String {
+        self.temp_id += 1;
+        format!("__zero_{prefix}_{}", self.temp_id)
+    }
+
+    /// Emit `x[i][j] = value` (and compound forms) with automatic list
+    /// extension and automatic creation of missing nested lists.
+    fn gen_index_assign(&mut self, target: &Expr, op: Option<BinOp>, value: &Expr) {
+        let mut indices = Vec::new();
+        let Some(root) = flatten_index(target, &mut indices) else {
+            self.line("/* invalid indexed assignment */");
+            return;
+        };
+        if indices.is_empty() {
+            self.line("/* invalid indexed assignment */");
+            return;
+        }
+        let root_tmp = self.temp("list_root");
+        self.line(&format!("let {root_tmp} = {root}.clone();"));
+        let mut cur = root_tmp;
+        let last = indices.len() - 1;
+        for (pos, index_expr) in indices.iter().enumerate() {
+            let idx_code = self.gen_expr(index_expr);
+            let idx_tmp = self.temp("list_idx");
+            self.line(&format!("let {idx_tmp} = {idx_code};"));
+            if pos < last {
+                let child_tmp = self.temp("list_child");
+                self.line(&format!(
+                    "let {child_tmp} = __zero_list_child(&{cur}, &{idx_tmp});"
+                ));
+                cur = child_tmp;
+            } else if let Some(op) = op {
+                let old_tmp = self.temp("list_old");
+                self.line(&format!(
+                    "let {old_tmp} = __zero_list_get(&{cur}, &{idx_tmp});"
+                ));
+                let rhs = self.gen_expr(value);
+                let new_tmp = self.temp("list_new");
+                let method = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    _ => "add",
+                };
+                self.line(&format!("let {new_tmp} = {old_tmp}.{method}(&({rhs}));"));
+                self.line(&format!("__zero_list_set(&{cur}, &{idx_tmp}, &{new_tmp});"));
+            } else {
+                let rhs = self.gen_expr(value);
+                self.line(&format!("__zero_list_set(&{cur}, &{idx_tmp}, &({rhs}));"));
+            }
+        }
+    }
+
     fn gen_expr(&mut self, expr: &Expr) -> String {
         if self.fast {
             return self.gen_fast_expr(expr);
@@ -569,6 +640,18 @@ impl<'a> Codegen<'a> {
                 args,
                 span: _,
             } => {
+                if matches!(callee.as_str(), "sort" | "listLen" | "listPop") {
+                    let arg = args
+                        .first()
+                        .map(|a| self.gen_expr(a))
+                        .unwrap_or_else(|| "ZVal::Nil".to_string());
+                    let helper = match callee.as_str() {
+                        "sort" => "__zero_list_sort",
+                        "listLen" => "__zero_list_len",
+                        _ => "__zero_list_pop",
+                    };
+                    return format!("{helper}(&({arg}))");
+                }
                 if let Some(fast_call) = self.try_fast_call(callee, args) {
                     return fast_call;
                 }
@@ -738,6 +821,11 @@ impl<'a> Codegen<'a> {
                     UnOp::Not => format!("ZVal::Bool(!{o}.to_bool())"),
                 }
             }
+            Expr::Index { base, index, .. } => format!(
+                "__zero_list_get(&({}), &({}))",
+                self.gen_expr(base),
+                self.gen_expr(index)
+            ),
         }
     }
 
@@ -935,6 +1023,19 @@ impl<'a> Codegen<'a> {
             }
             _ => "return ZVal::Nil;".to_string(),
         }
+    }
+}
+
+/// Flatten a `base[i][j]...` chain into its root variable and indices.
+fn flatten_index<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) -> Option<&'a str> {
+    match expr {
+        Expr::Ident(name, _) => Some(name.as_str()),
+        Expr::Index { base, index, .. } => {
+            let root = flatten_index(base, out)?;
+            out.push(index);
+            Some(root)
+        }
+        _ => None,
     }
 }
 
@@ -1186,7 +1287,8 @@ mod tests {
         );
         // `continue` must advance the index first, otherwise the generated
         // `while` loop would spin forever.
-        let idx = out.find("continue;").unwrap();
+        let main_start = out.find("fn main()").unwrap();
+        let idx = main_start + out[main_start..].find("continue;").unwrap();
         assert!(out[..idx].trim_end().ends_with(
             "__zero_i = match __zero_i.checked_add(__zero_loop_step) { Some(__zero_next) => __zero_next, None => break };"
         ));
@@ -1285,5 +1387,19 @@ mod tests {
         assert!(out.contains("fn len(mut s: ZVal) -> ZVal {"));
         assert!(out.contains("return zlen(s.clone());"));
         assert!(out.contains("fn capitalize(mut s: ZVal) -> ZVal {"));
+    }
+
+    #[test]
+    fn list_syntax_emits_runtime_calls() {
+        let out = generate_for(
+            "list xs\nxs[2] = 1\nxs[0][1] += 4\nsort(xs)\np = listPop(xs)\nn = listLen(xs)\n",
+        );
+        assert!(out.contains("let mut xs: ZVal = __zero_list_new();"));
+        assert!(out.contains("__zero_list_set("));
+        assert!(out.contains("__zero_list_child("));
+        assert!(out.contains("__zero_list_sort(&(xs.clone()))"));
+        assert!(out.contains("__zero_list_pop(&(xs.clone()))"));
+        assert!(out.contains("__zero_list_len(&(xs.clone()))"));
+        assert!(out.contains("fn __zero_timsort("));
     }
 }

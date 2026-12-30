@@ -13,7 +13,8 @@ stage2.ll == stage3.ll  ✅
 ```
 
 The same self-hosted compiler also compiles `bootstrap/examples/tour.zero` (standard headers,
-ranges, `each`, `switch`, `else_if`, floats, `const`, path join), all LLVM-capable programs in
+ranges, `each`, `switch`, `else_if`, floats, `const`, path join), `bootstrap/examples/lists.zero`
+(first-class lists, multidimensional indexing, stable Timsort), all LLVM-capable programs in
 `examples/`, and — through the fixpoint test — itself.
 
 ## Architecture
@@ -23,7 +24,9 @@ ranges, `each`, `switch`, `else_if`, floats, `const`, path join), all LLVM-capab
 1. **Lexer** — byte-oriented tokenizer with line/column tracking, `//` comments, UTF-8 tolerant
    strings, escape decoding, integers, decimal floats and the `+<path>` operator.
 2. **Parser** — indentation-aware recursive-descent statements plus precedence-climbing
-   expressions. The AST is stored in plain dynamic lists: `[kind, field, ...]`.
+   expressions. `list x` creates an empty list, `x[i]` reads, and `x[i] = value` /
+   `+=` / `-=` / `*=` writes (including multidimensional `x[i][j]`). The AST itself is
+   stored in plain dynamic lists: `[kind, field, ...]`.
 3. **Header loader** — resolves `import` recursively: builtins (`control` / `boot` / `io`),
    the Zero standard headers (`math` / `strings` / `sys` / `sleep`), and relative `.zh` / `.zero`
    headers, with include deduplication. `lowlevel_*` runtime names are bound directly to `runtime.c`.
@@ -37,8 +40,10 @@ The compiler uses `import boot`, a runtime-only standard header registered by
 
 - CLI / files / paths: `argCount()`, `argAt(i)`, `readFile`, `writeFile`, `eprint`, `exitProcess`,
   `env`, `fileExists`, `currentDir`, `pathJoin`, `formatPath`, `userPath`, `runCommand`
-- Lists / maps (integer handles): `listNew` / `listPush` / `listLen` / `listGet` / `listSet` /
-  `listPop`, `mapNew` / `mapSet` / `mapGet` / `mapHas` / `mapDel` / `mapLen`
+- First-class lists: `list x`, `x[i]`, nested `x[i][j]`, `sort` (stable Timsort),
+  `listLen`, `listPop`; legacy `listNew` / `listPush` / `listGet` / `listSet` aliases
+  share the same `ZV_LIST` handle. Maps: `mapNew` / `mapSet` / `mapGet` / `mapHas` /
+  `mapDel` / `mapLen`
 - String builders: `sbNew`, `sbAppend`, `sbAppendInt`, `sbFinish`
 - Strings / UTF-8 / bytes: `strLen`, `strCharAt`, `strSubstr`, `strIndexOf`, `strContains`,
   `strStartsWith`, `strEndsWith`, `strTrim`, `strUpper`, `strLower`, `strReplace`, `strRepeat`,
@@ -53,8 +58,10 @@ directly by the emitter for the Zero `.zh` standard headers.
 - **Functions**: `func name(a, b): { ... }` or single-expression bodies; optional `<type>` /
   `-> type` annotations (`int` / `float` / `string` / `bool` / `any`), with runtime type checks
   emitted for typed parameters and returns.
-- **Variables**: dynamic assignment, compound `+=` / `-=` / `*=`, `<const>` declarations
-  (reassignment rejected), lexical block and loop-variable shadowing.
+- **Variables & lists**: dynamic assignment, compound `+=` / `-=` / `*=`, `<const>`
+  declarations (reassignment rejected), lexical block and loop-variable shadowing;
+  `list x` declarations, automatic list extension, nested auto-created sublists,
+  `sort` via stable Timsort, `listLen` and `listPop`.
 - **Control flow**: `if` / `else_if` / `else`, `while`, `for i in a..b` / `a..=b`, fluent ranges
   `from(...).to(...).step(...)` (calls in any order, `from` default 0, `step` default 1), `each`
   over int ranges and strings, `switch` / `case` / `default`, `break`, `continue`, `return`,

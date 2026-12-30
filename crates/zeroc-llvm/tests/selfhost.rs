@@ -151,6 +151,35 @@ fn bootstrap_compiler_reaches_fixpoint() {
     let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(stdout, format!("30 neg 7 6 OK a{sep}b 99"));
 
+    // Lists, multidimensional indexes and Timsort must behave identically
+    // when compiled by the self-hosted compiler.
+    let lists_src = root.join("bootstrap").join("examples").join("lists.zero");
+    let lists_ll = dir.join("lists.ll");
+    run_compiler(&stage2, &lists_src, &lists_ll, &root.join("std"));
+    let lists_exe = dir.join(format!("lists{suffix}"));
+    compile_ir(&lists_ll, &runtime, &lists_exe);
+    let out = Command::new(&lists_exe).output().expect("run lists sample");
+    assert!(
+        out.status.success(),
+        "lists sample failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let expected = concat!(
+        "2 3 4 5 12 |nil\n",
+        "deep|top|nil\n",
+        "apple apple banana pear zoo \n",
+        "1|300|842746758\n",
+        "30|2|20\n",
+        "[0, -0, 0]\n",
+        "[[...]]\n",
+        "1|129|257\n",
+        "0|128\n",
+        "[nil, false, true, 1, 2, \"a\", \"b\"]\n",
+        "0|nil"
+    );
+    assert_eq!(stdout.trim_end(), expected);
+
     // Relative .zh header loading.
     std::fs::write(
         dir.join("helper.zh"),
@@ -252,6 +281,9 @@ fn bootstrap_compiler_reaches_fixpoint() {
             "import control\nfor i in from(0).to(3).step(0):\n    x = 1\n",
             "loop step cannot be zero",
         ),
+        ("list_const.zero", "x = 1<const>\nlist x\n", "const"),
+        ("list_name.zero", "list\n", "expected list name"),
+        ("list_target.zero", "1[0] = 2\n", "must start with"),
     ];
     for (name, src, expected) in invalid {
         let path = dir.join(name);
@@ -283,6 +315,20 @@ fn bootstrap_compiler_reaches_fixpoint() {
     assert!(
         zh_stderr.contains("无法给 const 变量 'x' 赋值"),
         "expected localized selfhost diagnostic, got: {zh_stderr}"
+    );
+
+    let zh_list = Command::new(&stage2)
+        .env("ZERO_STD", root.join("std"))
+        .env("ZERO_LANG", "zh-CN")
+        .arg(dir.join("list_name.zero"))
+        .arg(dir.join("list_name_zh.ll"))
+        .output()
+        .unwrap();
+    assert!(!zh_list.status.success());
+    let zh_list_stderr = String::from_utf8_lossy(&zh_list.stderr);
+    assert!(
+        zh_list_stderr.contains("期望列表名"),
+        "expected localized list diagnostic, got: {zh_list_stderr}"
     );
 
     // Unicode function identifiers and ./ header aliases match the host compiler.

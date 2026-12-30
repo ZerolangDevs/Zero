@@ -3,13 +3,86 @@
 pub(crate) const ZVAL_RUNTIME: &str = r#"// === Zero dynamic value runtime (compiler-injected) ===
 use std::any::Any;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum ZVal {
     Int(i64),
     Float(f64),
     Str(String),
     Bool(bool),
     Nil,
+    List(std::rc::Rc<std::cell::RefCell<Vec<ZVal>>>),
+}
+
+impl std::fmt::Debug for ZVal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ZVal::Int(n) => write!(f, "Int({n})"),
+            ZVal::Float(v) => write!(f, "Float({v:?})"),
+            ZVal::Str(v) => write!(f, "Str({v:?})"),
+            ZVal::Bool(v) => write!(f, "Bool({v})"),
+            ZVal::Nil => write!(f, "Nil"),
+            ZVal::List(v) => write!(f, "List({:p})", std::rc::Rc::as_ptr(v)),
+        }
+    }
+}
+
+fn __zero_escape_repr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn __zero_zval_repr(
+    v: &ZVal,
+    depth: usize,
+    seen: &mut Vec<*const std::cell::RefCell<Vec<ZVal>>>,
+) -> String {
+    match v {
+        ZVal::Int(n) => n.to_string(),
+        ZVal::Float(f) => f.to_string(),
+        ZVal::Str(s) => {
+            if depth > 0 {
+                __zero_escape_repr(s)
+            } else {
+                s.clone()
+            }
+        }
+        ZVal::Bool(b) => b.to_string(),
+        ZVal::Nil => "nil".to_string(),
+        ZVal::List(inner) => {
+            if depth >= 16 {
+                return "[...]".to_string();
+            }
+            let ptr = std::rc::Rc::as_ptr(inner);
+            if seen.iter().any(|p| *p == ptr) {
+                return "[...]".to_string();
+            }
+            seen.push(ptr);
+            let items = inner.borrow().clone();
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&__zero_zval_repr(item, depth + 1, seen));
+            }
+            out.push(']');
+            seen.pop();
+            out
+        }
+    }
 }
 
 /// Numeric equality across Int/Float (`1 == 1.0` is true); anything else
@@ -24,6 +97,7 @@ impl PartialEq for ZVal {
             (ZVal::Str(a), ZVal::Str(b)) => a == b,
             (ZVal::Bool(a), ZVal::Bool(b)) => a == b,
             (ZVal::Nil, ZVal::Nil) => true,
+            (ZVal::List(a), ZVal::List(b)) => std::rc::Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -32,13 +106,8 @@ impl PartialEq for ZVal {
 impl ZVal {
     #[inline]
     pub fn to_rust_string(&self) -> String {
-        match self {
-            ZVal::Int(n) => n.to_string(),
-            ZVal::Float(f) => f.to_string(),
-            ZVal::Str(s) => s.clone(),
-            ZVal::Bool(b) => b.to_string(),
-            ZVal::Nil => "nil".to_string(),
-        }
+        let mut seen = Vec::new();
+        __zero_zval_repr(self, 0, &mut seen)
     }
 
     /// Parse one line of input into a value (numbers become Int/Float).
@@ -67,6 +136,7 @@ impl ZVal {
             ZVal::Str(s) => !s.is_empty(),
             ZVal::Bool(b) => *b,
             ZVal::Nil => false,
+            ZVal::List(items) => !items.borrow().is_empty(),
         }
     }
 
@@ -107,14 +177,11 @@ impl ZVal {
     /// `-`: numeric only; non-numeric operands yield Nil.
     #[inline]
     pub fn sub(&self, rhs: &ZVal) -> ZVal {
-        match (self.as_num(), rhs.as_num()) {
-            (Some((a, af)), Some((b, bf))) => {
-                if !af && !bf {
-                    ZVal::Int(a as i64 - b as i64)
-                } else {
-                    ZVal::Float(a - b)
-                }
-            }
+        match (self, rhs) {
+            (ZVal::Int(a), ZVal::Int(b)) => ZVal::Int(a - b),
+            (ZVal::Float(a), ZVal::Float(b)) => ZVal::Float(a - b),
+            (ZVal::Int(a), ZVal::Float(b)) => ZVal::Float(*a as f64 - b),
+            (ZVal::Float(a), ZVal::Int(b)) => ZVal::Float(a - *b as f64),
             _ => ZVal::Nil,
         }
     }
@@ -122,14 +189,11 @@ impl ZVal {
     /// `*`: numeric only; non-numeric operands yield Nil.
     #[inline]
     pub fn mul(&self, rhs: &ZVal) -> ZVal {
-        match (self.as_num(), rhs.as_num()) {
-            (Some((a, af)), Some((b, bf))) => {
-                if !af && !bf {
-                    ZVal::Int(a as i64 * b as i64)
-                } else {
-                    ZVal::Float(a * b)
-                }
-            }
+        match (self, rhs) {
+            (ZVal::Int(a), ZVal::Int(b)) => ZVal::Int(a * b),
+            (ZVal::Float(a), ZVal::Float(b)) => ZVal::Float(a * b),
+            (ZVal::Int(a), ZVal::Float(b)) => ZVal::Float(*a as f64 * b),
+            (ZVal::Float(a), ZVal::Int(b)) => ZVal::Float(a * *b as f64),
             _ => ZVal::Nil,
         }
     }
@@ -138,15 +202,12 @@ impl ZVal {
     /// Division by zero yields Nil.
     #[inline]
     pub fn div(&self, rhs: &ZVal) -> ZVal {
-        match (self.as_num(), rhs.as_num()) {
-            (Some((_, _)), Some((b, _))) if b == 0.0 => ZVal::Nil,
-            (Some((a, af)), Some((b, bf))) => {
-                if !af && !bf {
-                    ZVal::Int(a as i64 / b as i64)
-                } else {
-                    ZVal::Float(a / b)
-                }
-            }
+        match (self, rhs) {
+            (_, ZVal::Int(0)) | (_, ZVal::Float(0.0)) => ZVal::Nil,
+            (ZVal::Int(a), ZVal::Int(b)) => ZVal::Int(a / b),
+            (ZVal::Float(a), ZVal::Float(b)) => ZVal::Float(a / b),
+            (ZVal::Int(a), ZVal::Float(b)) => ZVal::Float(*a as f64 / b),
+            (ZVal::Float(a), ZVal::Int(b)) => ZVal::Float(a / *b as f64),
             _ => ZVal::Nil,
         }
     }
@@ -155,15 +216,12 @@ impl ZVal {
     /// yields Nil.
     #[inline]
     pub fn rem(&self, rhs: &ZVal) -> ZVal {
-        match (self.as_num(), rhs.as_num()) {
-            (Some((_, _)), Some((b, _))) if b == 0.0 => ZVal::Nil,
-            (Some((a, af)), Some((b, bf))) => {
-                if !af && !bf {
-                    ZVal::Int(a as i64 % b as i64)
-                } else {
-                    ZVal::Float(a % b)
-                }
-            }
+        match (self, rhs) {
+            (_, ZVal::Int(0)) | (_, ZVal::Float(0.0)) => ZVal::Nil,
+            (ZVal::Int(a), ZVal::Int(b)) => ZVal::Int(a % b),
+            (ZVal::Float(a), ZVal::Float(b)) => ZVal::Float(a % b),
+            (ZVal::Int(a), ZVal::Float(b)) => ZVal::Float(*a as f64 % b),
+            (ZVal::Float(a), ZVal::Int(b)) => ZVal::Float(a % *b as f64),
             _ => ZVal::Nil,
         }
     }
@@ -209,6 +267,285 @@ impl ZVal {
     pub fn ge(&self, rhs: &ZVal) -> ZVal {
         ZVal::Bool(self.cmp_val(rhs).map_or(false, |o| o != std::cmp::Ordering::Less))
     }
+}
+
+// === First-class lists + stable Timsort (compiler-injected) ===
+
+const __ZERO_LIST_MAX: usize = 1_048_576;
+
+fn __zero_list_pos(index: &ZVal) -> Option<usize> {
+    let n = index.as_int()?;
+    if n < 0 {
+        return None;
+    }
+    let pos = n as usize;
+    if pos >= __ZERO_LIST_MAX {
+        None
+    } else {
+        Some(pos)
+    }
+}
+
+fn __zero_cmp_f64(x: f64, y: f64) -> std::cmp::Ordering {
+    match x.partial_cmp(&y) {
+        Some(order) => order,
+        None => {
+            let nx = x.is_nan();
+            let ny = y.is_nan();
+            if nx && ny {
+                std::cmp::Ordering::Equal
+            } else if nx {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Less
+            }
+        }
+    }
+}
+
+fn __zero_sort_cmp(a: &ZVal, b: &ZVal) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let an = matches!(a, ZVal::Int(_) | ZVal::Float(_));
+    let bn = matches!(b, ZVal::Int(_) | ZVal::Float(_));
+    if an && bn {
+        return match (a, b) {
+            (ZVal::Int(x), ZVal::Int(y)) => x.cmp(y),
+            (ZVal::Float(x), ZVal::Float(y)) => __zero_cmp_f64(*x, *y),
+            (ZVal::Int(x), ZVal::Float(y)) => __zero_cmp_f64(*x as f64, *y),
+            (ZVal::Float(x), ZVal::Int(y)) => __zero_cmp_f64(*x, *y as f64),
+            _ => Ordering::Equal,
+        };
+    }
+    let rank = |v: &ZVal| match v {
+        ZVal::Nil => 0u8,
+        ZVal::Bool(_) => 1,
+        ZVal::Int(_) | ZVal::Float(_) => 2,
+        ZVal::Str(_) => 3,
+        ZVal::List(_) => 4,
+    };
+    let ar = rank(a);
+    let br = rank(b);
+    if ar != br {
+        return ar.cmp(&br);
+    }
+    match (a, b) {
+        (ZVal::Nil, ZVal::Nil) => Ordering::Equal,
+        (ZVal::Bool(x), ZVal::Bool(y)) => x.cmp(y),
+        (ZVal::Str(x), ZVal::Str(y)) => x.cmp(y),
+        (ZVal::List(_), ZVal::List(_)) => Ordering::Equal,
+        _ => Ordering::Equal,
+    }
+}
+
+fn __zero_min_run(mut n: usize) -> usize {
+    let mut r = 0usize;
+    while n >= 64 {
+        r |= n & 1;
+        n >>= 1;
+    }
+    n + r
+}
+
+fn __zero_binary_insertion(items: &mut Vec<ZVal>, lo: usize, start: usize, hi: usize) {
+    use std::cmp::Ordering;
+    for i in start..hi {
+        if __zero_sort_cmp(&items[i - 1], &items[i]) != Ordering::Greater {
+            continue;
+        }
+        let pivot = items.remove(i);
+        let mut left = lo;
+        let mut right = i;
+        while left < right {
+            let mid = left + (right - left) / 2;
+            if __zero_sort_cmp(&items[mid], &pivot) != Ordering::Greater {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        items.insert(left, pivot);
+    }
+}
+
+fn __zero_merge_runs(items: &mut Vec<ZVal>, base: usize, left: usize, right: usize) {
+    use std::cmp::Ordering;
+    if left == 0 || right == 0 {
+        return;
+    }
+    let mid = base + left;
+    let end = mid + right;
+    if __zero_sort_cmp(&items[mid - 1], &items[mid]) != Ordering::Greater {
+        return;
+    }
+    let left_copy = items[base..mid].to_vec();
+    let mut i = 0usize;
+    let mut j = mid;
+    let mut k = base;
+    while i < left && j < end {
+        if __zero_sort_cmp(&left_copy[i], &items[j]) != Ordering::Greater {
+            items[k] = left_copy[i].clone();
+            i += 1;
+        } else {
+            let moved = items[j].clone();
+            items[k] = moved;
+            j += 1;
+        }
+        k += 1;
+    }
+    while i < left {
+        items[k] = left_copy[i].clone();
+        i += 1;
+        k += 1;
+    }
+}
+
+fn __zero_merge_at(items: &mut Vec<ZVal>, stack: &mut Vec<(usize, usize)>, k: usize) {
+    let base = stack[k].0;
+    let left = stack[k].1;
+    let right = stack[k + 1].1;
+    __zero_merge_runs(items, base, left, right);
+    stack[k].1 = left + right;
+    stack.remove(k + 1);
+}
+
+fn __zero_timsort(items: &mut Vec<ZVal>) {
+    use std::cmp::Ordering;
+    let n = items.len();
+    if n < 2 {
+        return;
+    }
+    let minrun = __zero_min_run(n);
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut lo = 0usize;
+    while lo < n {
+        let mut run_hi = lo + 1;
+        if run_hi < n {
+            if __zero_sort_cmp(&items[lo], &items[lo + 1]) == Ordering::Less {
+                while run_hi < n
+                    && __zero_sort_cmp(&items[run_hi - 1], &items[run_hi]) != Ordering::Greater
+                {
+                    run_hi += 1;
+                }
+            } else {
+                while run_hi < n
+                    && __zero_sort_cmp(&items[run_hi - 1], &items[run_hi]) == Ordering::Greater
+                {
+                    run_hi += 1;
+                }
+                items[lo..run_hi].reverse();
+            }
+        }
+        let mut end = run_hi;
+        if end - lo < minrun {
+            let force = (lo + minrun).min(n);
+            __zero_binary_insertion(items, lo, run_hi, force);
+            end = force;
+        }
+        stack.push((lo, end - lo));
+        loop {
+            let sp = stack.len();
+            if sp >= 3 && stack[sp - 3].1 <= stack[sp - 2].1 + stack[sp - 1].1 {
+                let k = if stack[sp - 3].1 < stack[sp - 1].1 {
+                    sp - 3
+                } else {
+                    sp - 2
+                };
+                __zero_merge_at(items, &mut stack, k);
+            } else if sp >= 2 && stack[sp - 2].1 <= stack[sp - 1].1 {
+                __zero_merge_at(items, &mut stack, sp - 2);
+            } else {
+                break;
+            }
+        }
+        lo = end;
+    }
+    while stack.len() > 1 {
+        let sp = stack.len();
+        let k = if sp >= 3 && stack[sp - 3].1 < stack[sp - 1].1 {
+            sp - 3
+        } else {
+            sp - 2
+        };
+        __zero_merge_at(items, &mut stack, k);
+    }
+}
+
+pub fn __zero_list_new() -> ZVal {
+    ZVal::List(std::rc::Rc::new(std::cell::RefCell::new(Vec::new())))
+}
+
+pub fn __zero_list_get(list: &ZVal, index: &ZVal) -> ZVal {
+    let ZVal::List(inner) = list else {
+        return ZVal::Nil;
+    };
+    let Some(i) = __zero_list_pos(index) else {
+        return ZVal::Nil;
+    };
+    inner.borrow().get(i).cloned().unwrap_or(ZVal::Nil)
+}
+
+pub fn __zero_list_set(list: &ZVal, index: &ZVal, value: &ZVal) -> ZVal {
+    let ZVal::List(inner) = list else {
+        return ZVal::Nil;
+    };
+    let Some(i) = __zero_list_pos(index) else {
+        return ZVal::Nil;
+    };
+    let mut items = inner.borrow_mut();
+    if items.len() <= i {
+        items.resize(i + 1, ZVal::Nil);
+    }
+    let stored = value.clone();
+    items[i] = stored.clone();
+    stored
+}
+
+pub fn __zero_list_child(list: &ZVal, index: &ZVal) -> ZVal {
+    let ZVal::List(inner) = list else {
+        return ZVal::Nil;
+    };
+    let Some(i) = __zero_list_pos(index) else {
+        return ZVal::Nil;
+    };
+    let mut items = inner.borrow_mut();
+    if items.len() <= i {
+        items.resize(i + 1, ZVal::Nil);
+    }
+    let current = items[i].clone();
+    match current {
+        ZVal::List(child) => ZVal::List(child),
+        ZVal::Nil => {
+            let child = __zero_list_new();
+            items[i] = child.clone();
+            child
+        }
+        _ => ZVal::Nil,
+    }
+}
+
+pub fn __zero_list_len(list: &ZVal) -> ZVal {
+    match list {
+        ZVal::List(inner) => ZVal::Int(inner.borrow().len() as i64),
+        _ => ZVal::Int(0),
+    }
+}
+
+pub fn __zero_list_pop(list: &ZVal) -> ZVal {
+    match list {
+        ZVal::List(inner) => inner.borrow_mut().pop().unwrap_or(ZVal::Nil),
+        _ => ZVal::Nil,
+    }
+}
+
+pub fn __zero_list_sort(list: &ZVal) -> ZVal {
+    let ZVal::List(inner) = list else {
+        return ZVal::Nil;
+    };
+    {
+        let mut items = inner.borrow_mut();
+        __zero_timsort(&mut items);
+    }
+    list.clone()
 }
 
 impl std::fmt::Display for ZVal {
@@ -290,7 +627,7 @@ pub fn __zero_to_int(v: &ZVal) -> ZVal {
             Err(_) => ZVal::Nil,
         },
         ZVal::Bool(b) => ZVal::Int(if *b { 1 } else { 0 }),
-        ZVal::Nil => ZVal::Nil,
+        ZVal::Nil | ZVal::List(_) => ZVal::Nil,
     }
 }
 
@@ -304,7 +641,7 @@ pub fn __zero_to_float(v: &ZVal) -> ZVal {
             Err(_) => ZVal::Nil,
         },
         ZVal::Bool(b) => ZVal::Float(if *b { 1.0 } else { 0.0 }),
-        ZVal::Nil => ZVal::Nil,
+        ZVal::Nil | ZVal::List(_) => ZVal::Nil,
     }
 }
 

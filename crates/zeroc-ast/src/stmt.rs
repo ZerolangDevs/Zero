@@ -15,6 +15,19 @@ pub enum Stmt {
         is_const: bool,
         span: Span,
     },
+    /// `list x` — create/set a variable to a new empty list.
+    ListDecl {
+        name: String,
+        span: Span,
+    },
+    /// `target[index...] = value` or compound `+=`, `-=`, `*=` on a list
+    /// element. `target` is an `Expr::Index` chain rooted at a variable.
+    IndexAssign {
+        target: Expr,
+        op: Option<crate::BinOp>,
+        value: Expr,
+        span: Span,
+    },
     Expr(Expr),
     Return {
         value: Option<Expr>,

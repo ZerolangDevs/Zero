@@ -813,6 +813,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, CompileError> {
+        // `list name` creates an empty first-class list.
+        if self.at(&TokKind::List)? {
+            let kw = self.next()?;
+            let (name, name_span) = self.expect_ident("list name")?;
+            self.end_stmt()?;
+            return Ok(Stmt::ListDecl {
+                name,
+                span: Span::new(kw.span.start, name_span.end),
+            });
+        }
+
         // `name<win> = { ... }` creates a window (requires `import win`).
         let is_win_create = matches!(self.peek()?.kind, TokKind::Ident(_))
             && matches!(self.peek2()?.kind, TokKind::Lt)
@@ -937,11 +948,96 @@ impl<'a> Parser<'a> {
                 tok.span,
             )),
             _ => {
-                let expr = self.parse_expr()?;
+                let target = self.parse_expr()?;
+                let assignment = match &self.peek()?.kind {
+                    TokKind::Equal => Some(None),
+                    TokKind::PlusEq => Some(Some(BinOp::Add)),
+                    TokKind::MinusEq => Some(Some(BinOp::Sub)),
+                    TokKind::StarEq => Some(Some(BinOp::Mul)),
+                    _ => None,
+                };
+                if let Some(op) = assignment {
+                    self.next()?;
+                    let rhs = self.parse_expr()?;
+                    let mut end = rhs.span().end;
+                    let is_const = if self.at(&TokKind::Lt)? {
+                        self.next()?;
+                        self.expect(&TokKind::Const)?;
+                        let gt = self.expect(&TokKind::Gt)?;
+                        end = gt.span.end;
+                        true
+                    } else {
+                        false
+                    };
+                    let span = Span::new(target.span().start, end);
+                    self.end_stmt()?;
+                    return match target {
+                        Expr::Ident(name, name_span) => {
+                            let value = match op {
+                                None => rhs,
+                                Some(bop) => Expr::Binary {
+                                    op: bop,
+                                    lhs: Box::new(Expr::Ident(name.clone(), name_span)),
+                                    rhs: Box::new(rhs),
+                                    span,
+                                },
+                            };
+                            Ok(Stmt::Assign {
+                                name,
+                                value,
+                                is_const,
+                                span,
+                            })
+                        }
+                        target @ Expr::Index { .. } => {
+                            if is_const {
+                                return Err(CompileError::at(
+                                    "'<const>' is only valid for variable assignments",
+                                    self.file.clone(),
+                                    span,
+                                ));
+                            }
+                            if !index_root_is_ident(&target) {
+                                return Err(CompileError::at(
+                                    "indexed assignment target must start with a variable",
+                                    self.file.clone(),
+                                    span,
+                                ));
+                            }
+                            Ok(Stmt::IndexAssign {
+                                target,
+                                op,
+                                value: rhs,
+                                span,
+                            })
+                        }
+                        _ => Err(CompileError::at(
+                            "assignment target must be a variable or list index",
+                            self.file.clone(),
+                            span,
+                        )),
+                    };
+                }
                 self.end_stmt()?;
-                Ok(Stmt::Expr(expr))
+                Ok(Stmt::Expr(target))
             }
         }
+    }
+
+    fn parse_postfix(&mut self, mut expr: Expr) -> Result<Expr, CompileError> {
+        while self.at(&TokKind::LBracket)? {
+            self.next()?;
+            let index = self.parse_expr()?;
+            let close = self.expect(&TokKind::RBracket)?;
+            let span = Span::new(expr.span().start, close.span.end);
+            self.bump_expr(span)?;
+            expr = Expr::Index {
+                base: Box::new(expr),
+                index: Box::new(index),
+                span,
+            };
+        }
+        Ok(expr)
     }
 
     /// `name<win> = { x=..., y=..., size=... }` — create a window.
@@ -1243,7 +1339,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let close = self.expect(&TokKind::RParen)?;
-                return Ok(Expr::NetCall {
+                return self.parse_postfix(Expr::NetCall {
                     member,
                     args,
                     span: Span::new(tok.span.start, close.span.end),
@@ -1275,7 +1371,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let close = self.expect(&TokKind::RParen)?;
-                return Ok(Expr::ServerCall {
+                return self.parse_postfix(Expr::ServerCall {
                     member,
                     args,
                     span: Span::new(tok.span.start, close.span.end),
@@ -1302,7 +1398,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokKind::LParen)?;
                 let args = self.parse_named_args_until(&TokKind::RParen)?;
                 let close = self.expect(&TokKind::RParen)?;
-                return Ok(Expr::WinOp {
+                return self.parse_postfix(Expr::WinOp {
                     win: win.clone(),
                     path,
                     args,
@@ -1310,7 +1406,15 @@ impl<'a> Parser<'a> {
                 });
             }
         }
-        Ok(expr)
+        self.parse_postfix(expr)
+    }
+}
+
+fn index_root_is_ident(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(..) => true,
+        Expr::Index { base, .. } => index_root_is_ident(base),
+        _ => false,
     }
 }
 
@@ -1849,5 +1953,89 @@ mod tests {
             inner_else.is_none(),
             "inner if must not steal the outer else"
         );
+    }
+
+    #[test]
+    fn parses_list_declaration_indexing_and_assignment() {
+        let prog = parse("list xs\nxs[2] = 1\nxs[1][3] += 4\nsort(xs)\n", "test.zero").unwrap();
+        assert!(matches!(
+            &prog.items[0],
+            Item::Top(Stmt::ListDecl { name, .. }) if name == "xs"
+        ));
+        let Item::Top(Stmt::IndexAssign {
+            target, op, value, ..
+        }) = &prog.items[1]
+        else {
+            panic!("expected indexed assignment");
+        };
+        assert!(op.is_none());
+        let Expr::Index { base, index, .. } = target else {
+            panic!("expected index target");
+        };
+        assert!(matches!(&**base, Expr::Ident(name, _) if name == "xs"));
+        assert!(matches!(&**index, Expr::Int(2, _)));
+        assert!(matches!(value, Expr::Int(1, _)));
+
+        let Item::Top(Stmt::IndexAssign {
+            target, op, value, ..
+        }) = &prog.items[2]
+        else {
+            panic!("expected compound indexed assignment");
+        };
+        assert_eq!(*op, Some(BinOp::Add));
+        let Expr::Index { base, index, .. } = target else {
+            panic!("expected outer index");
+        };
+        assert!(matches!(&**index, Expr::Int(3, _)));
+        let Expr::Index {
+            base: inner,
+            index: inner_index,
+            ..
+        } = &**base
+        else {
+            panic!("expected inner index");
+        };
+        assert!(matches!(&**inner, Expr::Ident(name, _) if name == "xs"));
+        assert!(matches!(&**inner_index, Expr::Int(1, _)));
+        assert!(matches!(value, Expr::Int(4, _)));
+
+        assert!(matches!(
+            &prog.items[3],
+            Item::Top(Stmt::Expr(Expr::Call { callee, args, .. }))
+                if callee == "sort" && args.len() == 1
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_list_syntax() {
+        let err = parse("list\n", "test.zero").unwrap_err();
+        assert!(
+            err.message.contains("expected list name"),
+            "{}",
+            err.message
+        );
+
+        let err = parse("x[0] = 1<const>\n", "test.zero").unwrap_err();
+        assert!(
+            err.message.contains("only valid for variable assignments"),
+            "{}",
+            err.message
+        );
+
+        let err = parse("f()[0] = 1\n", "test.zero").unwrap_err();
+        assert!(
+            err.message.contains("must start with a variable"),
+            "{}",
+            err.message
+        );
+
+        let err = parse("1[0] = 2\n", "test.zero").unwrap_err();
+        assert!(
+            err.message.contains("must start with a variable"),
+            "{}",
+            err.message
+        );
+
+        assert!(parse("x[0] += 1\nx[0] -= 1\nx[0] *= 2\n", "test.zero").is_ok());
     }
 }

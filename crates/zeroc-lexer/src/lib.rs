@@ -252,6 +252,7 @@ impl<'a> Lexer<'a> {
             "try" => TokKind::Try,
             "catch" => TokKind::Catch,
             "import" => TokKind::Import,
+            "list" => TokKind::List,
             "scope" => TokKind::Scope,
             "highlevel" => TokKind::HighLevel,
             "lowlevel" => TokKind::LowLevel,
@@ -278,6 +279,14 @@ impl<'a> Lexer<'a> {
             });
         };
         let kind = match c {
+            '[' => {
+                self.bump();
+                TokKind::LBracket
+            }
+            ']' => {
+                self.bump();
+                TokKind::RBracket
+            }
             '{' => {
                 self.bump();
                 TokKind::LBrace

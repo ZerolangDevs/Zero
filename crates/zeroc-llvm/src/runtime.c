@@ -76,6 +76,7 @@ static int zv_lang_zh(void) {
 #define ZV_FLOAT 2
 #define ZV_BOOL 3
 #define ZV_STR 4
+#define ZV_LIST 5
 
 typedef struct ZVal {
     int32_t tag;
@@ -92,6 +93,21 @@ typedef struct ZVal {
         } s;
     } u;
 } ZVal;
+
+/* First-class lists are mutable handles stored in ZVal.u.i. The handle table
+ * keeps the ZVal layout unchanged (tag at offset 0, payload at offset 8), so
+ * both the LLVM fast paths and the C runtime share one ABI. */
+#define ZV_LIST_MAX ((size_t)1048576)
+
+typedef struct ZList {
+    ZVal **items;
+    size_t len;
+    size_t cap;
+} ZList;
+
+static ZList **zv_lists = NULL;
+static size_t zv_lists_len = 0;
+static size_t zv_lists_cap = 0;
 
 /* ---- allocation ---- */
 
@@ -140,10 +156,6 @@ static char *zv_strdup_n(const char *s, int64_t n) {
     if (n > 0 && s) memcpy(p, s, (size_t)n);
     p[n] = '\0';
     return p;
-}
-
-static char *zv_strdup(const char *s) {
-    return zv_strdup_n(s, (int64_t)strlen(s));
 }
 
 /* ---- constructors (exported to LLVM IR) ---- */
@@ -199,6 +211,316 @@ ZVal *zero_str(const char *p, int64_t n) {
     return v;
 }
 
+/* ---- first-class lists + stable Timsort ---- */
+
+static ZList *zv_list_ref_tag(const ZVal *handle, int32_t tag) {
+    if (!handle || handle->tag != tag) return NULL;
+    int64_t h = handle->u.i;
+    if (h < 1 || (uint64_t)h > (uint64_t)zv_lists_len) return NULL;
+    return zv_lists[(size_t)h - 1];
+}
+
+static int zv_list_ensure(ZList *list, size_t need) {
+    if (need > ZV_LIST_MAX) return 0;
+    if (need <= list->cap) return 1;
+    size_t cap = list->cap ? list->cap : 8;
+    while (cap < need) {
+        if (cap > ZV_LIST_MAX / 2) {
+            cap = ZV_LIST_MAX;
+            break;
+        }
+        cap *= 2;
+    }
+    if (cap > ZV_LIST_MAX) cap = ZV_LIST_MAX;
+    if (cap < need) return 0;
+    ZVal **next = (ZVal **)realloc(list->items, cap * sizeof(ZVal *));
+    if (!next) return 0;
+    memset(next + list->len, 0, (cap - list->len) * sizeof(ZVal *));
+    list->items = next;
+    list->cap = cap;
+    return 1;
+}
+
+static ZVal *zv_list_new_tag(int32_t tag) {
+    if (zv_lists_len == zv_lists_cap) {
+        size_t cap = zv_lists_cap ? zv_lists_cap * 2 : 16;
+        ZList **next = (ZList **)realloc(zv_lists, cap * sizeof(ZList *));
+        if (!next) return zero_nil();
+        zv_lists = next;
+        zv_lists_cap = cap;
+    }
+    ZList *list = (ZList *)calloc(1, sizeof(ZList));
+    if (!list) return zero_nil();
+    zv_lists[zv_lists_len++] = list;
+    ZVal *v = zv_new(tag);
+    v->u.i = (int64_t)zv_lists_len;
+    return v;
+}
+
+static int32_t zv_sort_rank(const ZVal *v) {
+    if (!v) return 0;
+    switch (v->tag) {
+        case ZV_NIL: return 0;
+        case ZV_BOOL: return 1;
+        case ZV_INT:
+        case ZV_FLOAT: return 2;
+        case ZV_STR: return 3;
+        case ZV_LIST: return 4;
+        default: return 5;
+    }
+}
+
+static int zv_cmp_double(double x, double y) {
+    int nx = isnan(x) ? 1 : 0;
+    int ny = isnan(y) ? 1 : 0;
+    if (nx || ny) return nx == ny ? 0 : (nx ? 1 : -1);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+/* Total, stable sort order: nil < bool < numbers < strings < lists. */
+static int zv_sort_cmp(const ZVal *a, const ZVal *b) {
+    if (!a) a = zero_nil();
+    if (!b) b = zero_nil();
+    int an = a->tag == ZV_INT || a->tag == ZV_FLOAT;
+    int bn = b->tag == ZV_INT || b->tag == ZV_FLOAT;
+    if (an && bn) {
+        if (a->tag == ZV_INT && b->tag == ZV_INT) {
+            return a->u.i < b->u.i ? -1 : (a->u.i > b->u.i ? 1 : 0);
+        }
+        double x = a->tag == ZV_FLOAT ? a->u.f : (double)a->u.i;
+        double y = b->tag == ZV_FLOAT ? b->u.f : (double)b->u.i;
+        return zv_cmp_double(x, y);
+    }
+    int32_t ar = zv_sort_rank(a);
+    int32_t br = zv_sort_rank(b);
+    if (ar != br) return ar < br ? -1 : 1;
+    if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;
+    switch (a->tag) {
+        case ZV_NIL:
+            return 0;
+        case ZV_BOOL:
+            return (a->u.b > 0 ? 1 : 0) - (b->u.b > 0 ? 1 : 0);
+        case ZV_STR: {
+            int64_t n = a->u.s.n < b->u.s.n ? a->u.s.n : b->u.s.n;
+            int c = memcmp(a->u.s.p, b->u.s.p, (size_t)n);
+            if (c == 0) c = (a->u.s.n > b->u.s.n) - (a->u.s.n < b->u.s.n);
+            return c < 0 ? -1 : (c > 0 ? 1 : 0);
+        }
+        case ZV_LIST:
+            /* Lists compare by identity; treating them equal keeps sort stable
+             * without recursively walking potentially cyclic values. */
+            return 0;
+        default:
+            return 0;
+    }
+}
+
+#define ZV_TIM_MINRUN 64
+#define ZV_TIM_STACK_MAX 128
+
+typedef struct {
+    size_t base;
+    size_t len;
+} ZRun;
+
+static size_t zv_min_run(size_t n) {
+    size_t r = 0;
+    while (n >= ZV_TIM_MINRUN) {
+        r |= n & 1u;
+        n >>= 1;
+    }
+    return n + r;
+}
+
+static void zv_reverse_items(ZVal **a, size_t lo, size_t hi) {
+    while (lo + 1 < hi) {
+        hi--;
+        ZVal *tmp = a[lo];
+        a[lo] = a[hi];
+        a[hi] = tmp;
+        lo++;
+    }
+}
+
+static void zv_binary_insertion(ZVal **a, size_t lo, size_t start, size_t hi) {
+    for (size_t i = start; i < hi; i++) {
+        if (zv_sort_cmp(a[i - 1], a[i]) <= 0) continue;
+        ZVal *pivot = a[i];
+        size_t left = lo, right = i;
+        while (left < right) {
+            size_t mid = left + (right - left) / 2;
+            if (zv_sort_cmp(a[mid], pivot) <= 0) left = mid + 1;
+            else right = mid;
+        }
+        memmove(&a[left + 1], &a[left], (i - left) * sizeof(ZVal *));
+        a[left] = pivot;
+    }
+}
+
+static void zv_merge_runs(ZVal **a, size_t base, size_t left, size_t right) {
+    if (left == 0 || right == 0) return;
+    size_t mid = base + left;
+    size_t end = mid + right;
+    if (zv_sort_cmp(a[mid - 1], a[mid]) <= 0) return;
+    ZVal **tmp = (ZVal **)malloc(left * sizeof(ZVal *));
+    if (!tmp) {
+        /* OOM fallback: stable insertion merge, never crashes. */
+        for (size_t j = mid; j < end; j++) {
+            ZVal *v = a[j];
+            size_t i = j;
+            while (i > base && zv_sort_cmp(a[i - 1], v) > 0) {
+                a[i] = a[i - 1];
+                i--;
+            }
+            a[i] = v;
+        }
+        return;
+    }
+    memcpy(tmp, a + base, left * sizeof(ZVal *));
+    size_t i = 0, j = mid, k = base;
+    while (i < left && j < end) {
+        if (zv_sort_cmp(tmp[i], a[j]) <= 0) {
+            a[k++] = tmp[i++];
+        } else {
+            a[k++] = a[j++];
+        }
+    }
+    while (i < left) a[k++] = tmp[i++];
+    free(tmp);
+}
+
+static void zv_merge_at(ZVal **a, ZRun *stack, int *sp, int k) {
+    size_t left = stack[k].len;
+    size_t right = stack[k + 1].len;
+    zv_merge_runs(a, stack[k].base, left, right);
+    stack[k].len = left + right;
+    for (int i = k + 1; i + 1 < *sp; i++) stack[i] = stack[i + 1];
+    (*sp)--;
+}
+
+static void zv_timsort(ZVal **a, size_t n) {
+    if (!a || n < 2) return;
+    size_t minrun = zv_min_run(n);
+    ZRun stack[ZV_TIM_STACK_MAX];
+    int sp = 0;
+    size_t lo = 0;
+    while (lo < n) {
+        size_t run_hi = lo + 1;
+        if (run_hi < n) {
+            if (zv_sort_cmp(a[lo], a[lo + 1]) < 0) {
+                while (run_hi < n && zv_sort_cmp(a[run_hi - 1], a[run_hi]) <= 0) run_hi++;
+            } else {
+                while (run_hi < n && zv_sort_cmp(a[run_hi - 1], a[run_hi]) > 0) run_hi++;
+                zv_reverse_items(a, lo, run_hi);
+            }
+        }
+        size_t end = run_hi;
+        if (end - lo < minrun) {
+            size_t force = lo + minrun;
+            if (force < lo || force > n) force = n;
+            zv_binary_insertion(a, lo, run_hi, force);
+            end = force;
+        }
+        while (sp >= ZV_TIM_STACK_MAX) {
+            /* Cannot happen for lists within ZV_LIST_MAX, but stay safe. */
+            zv_merge_at(a, stack, &sp, sp - 2);
+        }
+        stack[sp].base = lo;
+        stack[sp].len = end - lo;
+        sp++;
+        while (sp > 1) {
+            if (sp >= 3 && stack[sp - 3].len <= stack[sp - 2].len + stack[sp - 1].len) {
+                if (stack[sp - 3].len < stack[sp - 1].len) {
+                    zv_merge_at(a, stack, &sp, sp - 3);
+                } else {
+                    zv_merge_at(a, stack, &sp, sp - 2);
+                }
+            } else if (stack[sp - 2].len <= stack[sp - 1].len) {
+                zv_merge_at(a, stack, &sp, sp - 2);
+            } else {
+                break;
+            }
+        }
+        lo = end;
+    }
+    while (sp > 1) {
+        int k = (sp >= 3 && stack[sp - 3].len < stack[sp - 1].len) ? sp - 3 : sp - 2;
+        zv_merge_at(a, stack, &sp, k);
+    }
+}
+
+static int zv_list_index(const ZVal *idx, size_t *out) {
+    if (!idx || idx->tag != ZV_INT || idx->u.i < 0) return 0;
+    uint64_t u = (uint64_t)idx->u.i;
+    if (u >= (uint64_t)ZV_LIST_MAX) return 0;
+    *out = (size_t)u;
+    return 1;
+}
+
+ZVal *zero_list_new(void) {
+    return zv_list_new_tag(ZV_LIST);
+}
+
+ZVal *zero_list_get(const ZVal *h, const ZVal *idx) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    size_t i = 0;
+    if (!list || !zv_list_index(idx, &i) || i >= list->len) return zero_nil();
+    return list->items[i] ? list->items[i] : zero_nil();
+}
+
+ZVal *zero_list_set(const ZVal *h, const ZVal *idx, const ZVal *value) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    size_t i = 0;
+    if (!list || !zv_list_index(idx, &i) || !zv_list_ensure(list, i + 1)) return zero_nil();
+    while (list->len <= i) {
+        list->items[list->len] = zero_nil();
+        list->len++;
+    }
+    ZVal *stored = value ? (ZVal *)value : zero_nil();
+    list->items[i] = stored;
+    return stored;
+}
+
+ZVal *zero_list_child(const ZVal *h, const ZVal *idx) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    size_t i = 0;
+    if (!list || !zv_list_index(idx, &i) || !zv_list_ensure(list, i + 1)) return zero_nil();
+    while (list->len <= i) {
+        list->items[list->len] = zero_nil();
+        list->len++;
+    }
+    ZVal *cur = list->items[i];
+    if (!cur || cur->tag == ZV_NIL) {
+        ZVal *child = zero_list_new();
+        if (!child || child->tag != ZV_LIST) return zero_nil();
+        list->items[i] = child;
+        return child;
+    }
+    if (cur->tag == ZV_LIST) return cur;
+    return zero_nil();
+}
+
+ZVal *zero_list_len(const ZVal *h) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    return zero_int(list ? (int64_t)list->len : 0);
+}
+
+ZVal *zero_list_pop(const ZVal *h) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    if (!list || list->len == 0) return zero_nil();
+    list->len--;
+    ZVal *v = list->items[list->len];
+    list->items[list->len] = NULL;
+    return v ? v : zero_nil();
+}
+
+ZVal *zero_list_sort(const ZVal *h) {
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    if (!list) return zero_nil();
+    zv_timsort(list->items, list->len);
+    return (ZVal *)h;
+}
+
 /* ---- inspection ---- */
 
 ZERO_HOT int32_t zero_tag(const ZVal *v) { return v ? v->tag : ZV_NIL; }
@@ -210,6 +532,10 @@ ZERO_HOT int32_t zero_truthy(const ZVal *v) {
         case ZV_FLOAT: return v->u.f != 0.0;
         case ZV_BOOL: return v->u.b != 0;
         case ZV_STR: return v->u.s.n > 0;
+        case ZV_LIST: {
+            ZList *list = zv_list_ref_tag(v, ZV_LIST);
+            return list && list->len > 0;
+        }
         default: return 0;
     }
 }
@@ -229,6 +555,7 @@ static const char *zv_type_name(const ZVal *v) {
         case ZV_FLOAT: return "float";
         case ZV_BOOL: return "bool";
         case ZV_STR: return "str";
+        case ZV_LIST: return "list";
         default: return "nil";
     }
 }
@@ -253,24 +580,139 @@ static void zv_fmt_double(char *buf, size_t cap, double f) {
     }
 }
 
-/* Convert any ZVal to a heap-allocated C string. */
-static char *zv_cstr(const ZVal *v) {
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} ZvBuf;
+
+static void zv_buf_reserve(ZvBuf *b, size_t extra) {
+    if (extra > SIZE_MAX - b->len) {
+        fputs(zv_lang_zh() ? "内存不足\n" : "out of memory\n", stderr);
+        exit(1);
+    }
+    size_t need = b->len + extra;
+    if (need <= b->cap) return;
+    size_t cap = b->cap ? b->cap : 32;
+    while (cap < need) {
+        if (cap > SIZE_MAX / 2) {
+            cap = need;
+            break;
+        }
+        cap *= 2;
+    }
+    char *next = (char *)realloc(b->data, cap);
+    if (!next) {
+        fputs(zv_lang_zh() ? "内存不足\n" : "out of memory\n", stderr);
+        exit(1);
+    }
+    b->data = next;
+    b->cap = cap;
+}
+
+static void zv_buf_putn(ZvBuf *b, const char *s, size_t n) {
+    if (n == 0) return;
+    zv_buf_reserve(b, n);
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+}
+
+static void zv_buf_puts(ZvBuf *b, const char *s) {
+    zv_buf_putn(b, s, strlen(s));
+}
+
+static void zv_buf_putc(ZvBuf *b, char c) {
+    zv_buf_reserve(b, 1);
+    b->data[b->len++] = c;
+}
+
+static void zv_buf_quoted(ZvBuf *b, const char *s, int64_t n) {
+    zv_buf_putc(b, '"');
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"': zv_buf_puts(b, "\\\""); break;
+            case '\\': zv_buf_puts(b, "\\\\"); break;
+            case '\n': zv_buf_puts(b, "\\n"); break;
+            case '\r': zv_buf_puts(b, "\\r"); break;
+            case '\t': zv_buf_puts(b, "\\t"); break;
+            case '\0': zv_buf_puts(b, "\\0"); break;
+            default: zv_buf_putc(b, (char)c); break;
+        }
+    }
+    zv_buf_putc(b, '"');
+}
+
+#define ZV_REPR_MAX_DEPTH 16
+
+static void zv_repr_into(
+    const ZVal *v,
+    ZvBuf *b,
+    int depth,
+    int64_t *seen,
+    size_t seen_n
+) {
     char buf[64];
-    if (!v) return zv_strdup("nil");
+    if (!v) {
+        zv_buf_puts(b, "nil");
+        return;
+    }
     switch (v->tag) {
         case ZV_INT:
             snprintf(buf, sizeof buf, "%lld", (long long)v->u.i);
-            return zv_strdup(buf);
+            zv_buf_puts(b, buf);
+            return;
         case ZV_FLOAT:
             zv_fmt_double(buf, sizeof buf, v->u.f);
-            return zv_strdup(buf);
+            zv_buf_puts(b, buf);
+            return;
         case ZV_BOOL:
-            return zv_strdup(v->u.b ? "true" : "false");
+            zv_buf_puts(b, v->u.b ? "true" : "false");
+            return;
         case ZV_STR:
-            return zv_strdup_n(v->u.s.p, v->u.s.n);
+            if (depth > 0) zv_buf_quoted(b, v->u.s.p, v->u.s.n);
+            else zv_buf_putn(b, v->u.s.p, (size_t)v->u.s.n);
+            return;
+        case ZV_LIST: {
+            if (depth >= ZV_REPR_MAX_DEPTH) {
+                zv_buf_puts(b, "[...]");
+                return;
+            }
+            int64_t h = v->u.i;
+            for (size_t i = 0; i < seen_n; i++) {
+                if (seen[i] == h) {
+                    zv_buf_puts(b, "[...]");
+                    return;
+                }
+            }
+            ZList *list = zv_list_ref_tag(v, ZV_LIST);
+            if (!list) {
+                zv_buf_puts(b, "nil");
+                return;
+            }
+            seen[seen_n] = h;
+            zv_buf_putc(b, '[');
+            for (size_t i = 0; i < list->len; i++) {
+                if (i > 0) zv_buf_puts(b, ", ");
+                zv_repr_into(list->items[i], b, depth + 1, seen, seen_n + 1);
+            }
+            zv_buf_putc(b, ']');
+            return;
+        }
         default:
-            return zv_strdup("nil");
+            zv_buf_puts(b, "nil");
+            return;
     }
+}
+
+/* Convert any ZVal to a heap-allocated C string. */
+static char *zv_cstr(const ZVal *v) {
+    ZvBuf b = {NULL, 0, 0};
+    int64_t seen[ZV_REPR_MAX_DEPTH];
+    zv_repr_into(v, &b, 0, seen, 0);
+    char *out = zv_strdup_n(b.data ? b.data : "", (int64_t)b.len);
+    free(b.data);
+    return out;
 }
 
 /* ---- arithmetic ---- */
@@ -349,6 +791,8 @@ static int zv_eq_raw(const ZVal *a, const ZVal *b) {
             return a->u.b == b->u.b;
         case ZV_NIL:
             return 1;
+        case ZV_LIST:
+            return a->u.i == b->u.i;
         default:
             return 0;
     }
@@ -1074,78 +1518,34 @@ ZVal *zero_boot_eprint(const ZVal *v) {
     return zero_nil();
 }
 
-/* Dynamic lists returned as integer handles (1-based). */
-typedef struct {
-    ZVal **items;
-    size_t len;
-    size_t cap;
-} ZBootList;
-
-static ZBootList **zv_boot_lists = NULL;
-static size_t zv_boot_lists_len = 0;
-static size_t zv_boot_lists_cap = 0;
-
-static ZBootList *zv_boot_list_ref(const ZVal *handle) {
-    if (!handle || handle->tag != ZV_INT) return NULL;
-    int64_t h = handle->u.i;
-    if (h < 1 || (size_t)h > zv_boot_lists_len) return NULL;
-    return zv_boot_lists[h - 1];
-}
-
+/* Legacy `import boot` list API. It now shares the same ZV_LIST handles as
+ * the first-class list syntax, so either API can inspect the same values. */
 ZVal *zero_boot_list_new(void) {
-    if (zv_boot_lists_len == zv_boot_lists_cap) {
-        size_t cap = zv_boot_lists_cap ? zv_boot_lists_cap * 2 : 16;
-        ZBootList **nb = (ZBootList **)realloc(zv_boot_lists, cap * sizeof(ZBootList *));
-        if (!nb) return zero_nil();
-        zv_boot_lists = nb;
-        zv_boot_lists_cap = cap;
-    }
-    ZBootList *list = (ZBootList *)calloc(1, sizeof(ZBootList));
-    if (!list) return zero_nil();
-    zv_boot_lists[zv_boot_lists_len++] = list;
-    return zero_int((int64_t)zv_boot_lists_len);
+    return zero_list_new();
 }
 
 ZVal *zero_boot_list_push(const ZVal *h, const ZVal *v) {
-    ZBootList *list = zv_boot_list_ref(h);
-    if (!list) return zero_nil();
-    if (list->len == list->cap) {
-        size_t cap = list->cap ? list->cap * 2 : 8;
-        ZVal **ni = (ZVal **)realloc(list->items, cap * sizeof(ZVal *));
-        if (!ni) return zero_nil();
-        list->items = ni;
-        list->cap = cap;
-    }
-    list->items[list->len++] = v ? (ZVal *)v : zero_nil();
+    ZList *list = zv_list_ref_tag(h, ZV_LIST);
+    if (!list || list->len >= ZV_LIST_MAX) return zero_nil();
+    zero_list_set(h, zero_int((int64_t)list->len), v);
     return zero_nil();
 }
 
 ZVal *zero_boot_list_len(const ZVal *h) {
-    ZBootList *list = zv_boot_list_ref(h);
-    return zero_int(list ? (int64_t)list->len : 0);
+    return zero_list_len(h);
 }
 
 ZVal *zero_boot_list_get(const ZVal *h, const ZVal *idx) {
-    ZBootList *list = zv_boot_list_ref(h);
-    int64_t i = (idx && idx->tag == ZV_INT) ? idx->u.i : -1;
-    if (!list || i < 0 || (size_t)i >= list->len) return zero_nil();
-    return list->items[i] ? list->items[i] : zero_nil();
+    return zero_list_get(h, idx);
 }
 
 ZVal *zero_boot_list_set(const ZVal *h, const ZVal *idx, const ZVal *v) {
-    ZBootList *list = zv_boot_list_ref(h);
-    int64_t i = (idx && idx->tag == ZV_INT) ? idx->u.i : -1;
-    if (list && i >= 0 && (size_t)i < list->len) {
-        list->items[i] = v ? (ZVal *)v : zero_nil();
-    }
+    zero_list_set(h, idx, v);
     return zero_nil();
 }
 
 ZVal *zero_boot_list_pop(const ZVal *h) {
-    ZBootList *list = zv_boot_list_ref(h);
-    if (!list || list->len == 0) return zero_nil();
-    list->len--;
-    return list->items[list->len] ? list->items[list->len] : zero_nil();
+    return zero_list_pop(h);
 }
 
 /* Mutable string builders returned as integer handles (1-based). */
