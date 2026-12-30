@@ -38,7 +38,7 @@ pub struct Unsupported(pub String);
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        f.write_str(&zeroc_i18n::localize(&self.0))
     }
 }
 
@@ -106,6 +106,7 @@ declare i32 @zero_truthy(ptr)
 declare i32 @zero_tag(ptr)
 declare i64 @zero_as_int(ptr)
 declare i64 @zero_as_int_or(ptr, i64)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare ptr @zero_add(ptr, ptr)
 declare ptr @zero_sub(ptr, ptr)
 declare ptr @zero_mul(ptr, ptr)
@@ -124,6 +125,7 @@ declare ptr @zero_to_float(ptr)
 declare ptr @zero_to_str(ptr)
 declare ptr @zero_to_bool(ptr)
 declare void @zero_check_type(ptr, i32)
+declare void @zero_check_step(i64)
 declare void @zero_print_fmt(ptr, i64, ptr, i64)
 declare void @zero_print_dyn(ptr, ptr, i64)
 declare ptr @zero_input_s()
@@ -177,6 +179,7 @@ declare ptr @zsleep(ptr)
 declare void @zero_set_args(i32, ptr)
 declare ptr @zero_boot_argc()
 declare ptr @zero_boot_arg(ptr)
+declare ptr @zero_boot_locale()
 declare ptr @zero_boot_read_file(ptr)
 declare ptr @zero_boot_write_file(ptr, ptr)
 declare ptr @zero_boot_exit(ptr)
@@ -265,6 +268,29 @@ fn ty_code(ty: ZType) -> i32 {
 }
 
 /// Escape bytes for an LLVM `c"..."` string literal.
+
+/// LLVM symbol for a user function. ASCII identifier-safe names stay readable;
+/// non-ASCII identifiers are quoted and byte-escaped so LLVM/clang accepts them.
+fn user_symbol(name: &str, suffix: &str) -> String {
+    let full = format!("zv_{name}{suffix}");
+    if full
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return format!("@{full}");
+    }
+    let mut out = String::from("@\"");
+    for byte in full.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "\\{:02X}", byte);
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn llvm_escape(bytes: &[u8]) -> String {
     let mut s = String::new();
     for &b in bytes {
@@ -1017,8 +1043,8 @@ impl<'a> Gen<'a> {
         }
         self.scopes.pop();
         self.end_fn(&format!(
-            "define ptr @zv_{}({}) {{",
-            f.name,
+            "define ptr {}({}) {{",
+            user_symbol(&f.name, ""),
             params.join(", ")
         ));
         Ok(())
@@ -1052,8 +1078,8 @@ impl<'a> Gen<'a> {
         }
         self.fast_vars.clear();
         self.end_fn(&format!(
-            "define i64 @zv_{}__i64({}) {{",
-            f.name,
+            "define i64 {}({}) {{",
+            user_symbol(&f.name, "__i64"),
             params.join(", ")
         ));
         Ok(())
@@ -1105,7 +1131,8 @@ impl<'a> Gen<'a> {
                 }
                 let t = self.tmp();
                 self.emit(&format!(
-                    "{t} = call i64 @zv_{callee}__i64({})",
+                    "{t} = call i64 {}({})",
+                    user_symbol(callee, "__i64"),
                     vals.join(", ")
                 ));
                 Ok(t)
@@ -1348,13 +1375,7 @@ impl<'a> Gen<'a> {
         let sv = self.gen_spec_expr(start)?;
         let ev = self.gen_spec_expr(end)?;
         let stv = self.gen_spec_expr(step)?;
-        let end_adj = if inclusive {
-            let t = self.tmp();
-            self.emit(&format!("{t} = add i64 {ev}, 1"));
-            t
-        } else {
-            ev
-        };
+        self.emit(&format!("call void @zero_check_step(i64 {stv})"));
         let li = self.new_i64_slot();
         self.emit(&format!("store i64 {sv}, ptr {li}"));
         let var_slot = self.new_i64_slot();
@@ -1369,7 +1390,7 @@ impl<'a> Gen<'a> {
         self.start_block(&cond_l);
         let cur = self.tmp();
         self.emit(&format!("{cur} = load i64, ptr {li}"));
-        let cb = self.emit_for_cond(&cur, &end_adj, &stv);
+        let cb = self.emit_for_cond(&cur, &ev, &stv, inclusive);
         self.emit(&format!("br i1 {cb}, label %{body_l}, label %{end_l}"));
 
         self.start_block(&body_l);
@@ -1385,12 +1406,7 @@ impl<'a> Gen<'a> {
         }
 
         self.start_block(&inc_l);
-        let cur2 = self.tmp();
-        self.emit(&format!("{cur2} = load i64, ptr {li}"));
-        let next = self.tmp();
-        self.emit(&format!("{next} = add i64 {cur2}, {stv}"));
-        self.emit(&format!("store i64 {next}, ptr {li}"));
-        self.emit(&format!("br label %{cond_l}"));
+        self.emit_checked_inc(&li, &stv, &cond_l, &end_l);
 
         self.start_block(&end_l);
         Ok(())
@@ -1832,23 +1848,47 @@ impl<'a> Gen<'a> {
     }
 
     /// Emit the shared range-loop condition for an i64 induction variable and
-    /// return the resulting i1 register.
-    fn emit_for_cond(&mut self, cur: &str, end_adj: &str, sti: &str) -> String {
+    /// return the resulting i1 register. Inclusive bounds avoid `end + 1`
+    /// overflow by selecting `<=` / `>=` directly.
+    fn emit_for_cond(&mut self, cur: &str, end: &str, sti: &str, inclusive: bool) -> String {
         let ge0 = self.tmp();
         self.emit(&format!("{ge0} = icmp sgt i64 {sti}, -1"));
         let lt = self.tmp();
-        self.emit(&format!("{lt} = icmp slt i64 {cur}, {end_adj}"));
+        let pos_pred = if inclusive { "sle" } else { "slt" };
+        self.emit(&format!("{lt} = icmp {pos_pred} i64 {cur}, {end}"));
         let p1 = self.tmp();
         self.emit(&format!("{p1} = and i1 {ge0}, {lt}"));
         let neg = self.tmp();
         self.emit(&format!("{neg} = icmp slt i64 {sti}, 0"));
         let gt = self.tmp();
-        self.emit(&format!("{gt} = icmp sgt i64 {cur}, {end_adj}"));
+        let neg_pred = if inclusive { "sge" } else { "sgt" };
+        self.emit(&format!("{gt} = icmp {neg_pred} i64 {cur}, {end}"));
         let p2 = self.tmp();
         self.emit(&format!("{p2} = and i1 {neg}, {gt}"));
         let cb = self.tmp();
         self.emit(&format!("{cb} = or i1 {p1}, {p2}"));
         cb
+    }
+
+    /// Advance an induction slot with checked signed addition; overflowing
+    /// ranges terminate at `exit_l` instead of wrapping into an endless loop.
+    fn emit_checked_inc(&mut self, li: &str, step: &str, cond_l: &str, exit_l: &str) {
+        let cur = self.tmp();
+        self.emit(&format!("{cur} = load i64, ptr {li}"));
+        let pair = self.tmp();
+        self.emit(&format!(
+            "{pair} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {cur}, i64 {step})"
+        ));
+        let next = self.tmp();
+        self.emit(&format!("{next} = extractvalue {{ i64, i1 }} {pair}, 0"));
+        let overflow = self.tmp();
+        self.emit(&format!(
+            "{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"
+        ));
+        self.emit(&format!("store i64 {next}, ptr {li}"));
+        self.emit(&format!(
+            "br i1 {overflow}, label %{exit_l}, label %{cond_l}"
+        ));
     }
 
     /// Combine check registers with `and i1`; an empty list means always true.
@@ -1887,13 +1927,7 @@ impl<'a> Gen<'a> {
         self.emit(&format!(
             "{sti} = call i64 @zero_as_int_or(ptr {stv}, i64 1)"
         ));
-        let end_adj = if inclusive {
-            let t = self.tmp();
-            self.emit(&format!("{t} = add i64 {ei}, 1"));
-            t
-        } else {
-            ei
-        };
+        self.emit(&format!("call void @zero_check_step(i64 {sti})"));
 
         // Nested loops stay on the boxed path; the outer fast loop already
         // unboxes every variable it can and one fast loop per body keeps
@@ -1905,10 +1939,10 @@ impl<'a> Gen<'a> {
         };
 
         if let Some(plan) = plan {
-            self.gen_for_fast(var, &si, &end_adj, &sti, body, plan)
+            self.gen_for_fast(var, &si, &ei, &sti, inclusive, body, plan)
         } else {
             let end_l = self.label("fend");
-            self.gen_for_generic(var, &si, &end_adj, &sti, body, &end_l)?;
+            self.gen_for_generic(var, &si, &ei, &sti, inclusive, body, &end_l)?;
             self.start_block(&end_l);
             Ok(())
         }
@@ -2011,8 +2045,9 @@ impl<'a> Gen<'a> {
         &mut self,
         var: &str,
         si: &str,
-        end_adj: &str,
+        end: &str,
         sti: &str,
+        inclusive: bool,
         body: &Block,
         end_target: &str,
     ) -> Result<(), Unsupported> {
@@ -2027,7 +2062,7 @@ impl<'a> Gen<'a> {
         self.start_block(&cond_l);
         let cur = self.tmp();
         self.emit(&format!("{cur} = load i64, ptr {li}"));
-        let cb = self.emit_for_cond(&cur, end_adj, sti);
+        let cb = self.emit_for_cond(&cur, end, sti, inclusive);
         self.emit(&format!("br i1 {cb}, label %{body_l}, label %{end_target}"));
 
         self.start_block(&body_l);
@@ -2051,12 +2086,7 @@ impl<'a> Gen<'a> {
         }
 
         self.start_block(&inc_l);
-        let cur2 = self.tmp();
-        self.emit(&format!("{cur2} = load i64, ptr {li}"));
-        let next = self.tmp();
-        self.emit(&format!("{next} = add i64 {cur2}, {sti}"));
-        self.emit(&format!("store i64 {next}, ptr {li}"));
-        self.emit(&format!("br label %{cond_l}"));
+        self.emit_checked_inc(&li, sti, &cond_l, end_target);
         Ok(())
     }
 
@@ -2065,8 +2095,9 @@ impl<'a> Gen<'a> {
         &mut self,
         var: &str,
         si: &str,
-        end_adj: &str,
+        end: &str,
         sti: &str,
+        inclusive: bool,
         body: &Block,
         plan: FastForPlan,
     ) -> Result<(), Unsupported> {
@@ -2120,7 +2151,7 @@ impl<'a> Gen<'a> {
         self.start_block(&cond_l);
         let cur = self.tmp();
         self.emit(&format!("{cur} = load i64, ptr {li}"));
-        let cb = self.emit_for_cond(&cur, end_adj, sti);
+        let cb = self.emit_for_cond(&cur, end, sti, inclusive);
         self.emit(&format!("br i1 {cb}, label %{body_l}, label %{break_l}"));
 
         self.start_block(&body_l);
@@ -2149,12 +2180,7 @@ impl<'a> Gen<'a> {
         }
 
         self.start_block(&inc_l);
-        let cur2 = self.tmp();
-        self.emit(&format!("{cur2} = load i64, ptr {li}"));
-        let next = self.tmp();
-        self.emit(&format!("{next} = add i64 {cur2}, {sti}"));
-        self.emit(&format!("store i64 {next}, ptr {li}"));
-        self.emit(&format!("br label %{cond_l}"));
+        self.emit_checked_inc(&li, sti, &cond_l, &break_l);
 
         self.start_block(&break_l);
         for name in &plan.writeback {
@@ -2169,7 +2195,7 @@ impl<'a> Gen<'a> {
         self.emit(&format!("br label %{end_l}"));
 
         self.start_block(&gen_l);
-        self.gen_for_generic(var, si, end_adj, sti, body, &end_l)?;
+        self.gen_for_generic(var, si, end, sti, inclusive, body, &end_l)?;
 
         self.start_block(&end_l);
         Ok(())
@@ -2685,7 +2711,10 @@ impl<'a> Gen<'a> {
             if self.int_specs.contains(callee) {
                 if vals.is_empty() {
                     let r = self.tmp();
-                    self.emit(&format!("{r} = call i64 @zv_{callee}__i64()"));
+                    self.emit(&format!(
+                        "{r} = call i64 {}()",
+                        user_symbol(callee, "__i64")
+                    ));
                     let t = self.tmp();
                     self.emit(&format!("{t} = call ptr @zero_int(i64 {r})"));
                     return Ok(t);
@@ -2717,7 +2746,8 @@ impl<'a> Gen<'a> {
                 }
                 let raw_res = self.tmp();
                 self.emit(&format!(
-                    "{raw_res} = call i64 @zv_{callee}__i64({})",
+                    "{raw_res} = call i64 {}({})",
+                    user_symbol(callee, "__i64"),
                     raw_args.join(", ")
                 ));
                 let boxed_spec = self.tmp();
@@ -2728,7 +2758,8 @@ impl<'a> Gen<'a> {
                 let ptr_args: Vec<String> = vals.iter().map(|v| format!("ptr {v}")).collect();
                 let boxed_gen = self.tmp();
                 self.emit(&format!(
-                    "{boxed_gen} = call ptr @zv_{callee}({})",
+                    "{boxed_gen} = call ptr {}({})",
+                    user_symbol(callee, ""),
                     ptr_args.join(", ")
                 ));
                 self.emit(&format!("br label %{end_l}"));
@@ -2743,7 +2774,8 @@ impl<'a> Gen<'a> {
             let ptr_args: Vec<String> = vals.iter().map(|v| format!("ptr {v}")).collect();
             let t = self.tmp();
             self.emit(&format!(
-                "{t} = call ptr @zv_{callee}({})",
+                "{t} = call ptr {}({})",
+                user_symbol(callee, ""),
                 ptr_args.join(", ")
             ));
             return Ok(t);
@@ -3197,5 +3229,30 @@ func main(): {
                 "0 2 4 \n5 4 3 2 1 \n[Z][e][r][o]\n012\ntwo\nneg zero pos\n42 3.5 false\n3.75 true"
             );
         }
+    }
+
+    #[test]
+    fn unicode_functions_and_range_edges_work() {
+        if let Some(out) = run_program(
+            "unicode_func",
+            "import io\nfunc 函数(): 1\nprint(\"{}\\n\", 函数())\n",
+        ) {
+            assert_eq!(out, "1");
+        }
+        if let Some(out) = run_program(
+            "inclusive_range",
+            "import io\nimport control\nfor i in -2..=-1:\n    print(\"{}\\n\", i)\n",
+        ) {
+            assert_eq!(out, "-2\n-1");
+        }
+        if let Some(out) = run_program(
+            "overflow_range",
+            "import io\nimport control\nfor i in from(9223372036854775800).to(9223372036854775807).step(10):\n    print(\"{}\\n\", i)\n",
+        ) {
+            assert_eq!(out, "9223372036854775800");
+        }
+        let dynamic_zero =
+            gen("import control\nn = 0\nfor i in from(0).to(3).step(n):\n    x = 1\n").unwrap();
+        assert!(dynamic_zero.contains("call void @zero_check_step"));
     }
 }

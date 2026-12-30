@@ -12,16 +12,18 @@ pub struct CompileError {
 
 impl CompileError {
     pub fn new(message: impl Into<String>, file: impl Into<String>) -> Self {
+        let message = message.into();
         CompileError {
-            message: message.into(),
+            message: zeroc_i18n::localize(&message),
             span: None,
             file: file.into(),
         }
     }
 
     pub fn at(message: impl Into<String>, file: impl Into<String>, span: Span) -> Self {
+        let message = message.into();
         CompileError {
-            message: message.into(),
+            message: zeroc_i18n::localize(&message),
             span: Some(span),
             file: file.into(),
         }
@@ -49,7 +51,7 @@ pub fn line_col(src: &str, offset: usize) -> (u32, u32) {
 
 /// Render an error with a source snippet and a caret, for the CLI.
 pub fn render_error(err: &CompileError, src: &str) -> String {
-    let mut out = format!("error: {}", err.message);
+    let mut out = format!("{}: {}", zeroc_i18n::localize("error"), err.message);
     if let Some(span) = err.span {
         let (line, col) = line_col(src, span.start);
         out.push_str(&format!("\n  --> {}:{}:{}", err.file, line, col));

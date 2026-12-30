@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "parrot"
 version = "0.1.0"
+dependencies = [
+ "zeroc-i18n",
+]
 
 [[package]]
 name = "zeroc"
@@ -13,8 +16,10 @@ dependencies = [
  "zeroc-diag",
  "zeroc-driver",
  "zeroc-fmt",
+ "zeroc-i18n",
  "zeroc-import",
  "zeroc-llvm",
+ "zeroc-parser",
 ]
 
 [[package]]
@@ -30,6 +35,7 @@ version = "0.6.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
+ "zeroc-i18n",
  "zeroc-import",
  "zeroc-parser",
  "zeroc-scope",
@@ -38,6 +44,9 @@ dependencies = [
 [[package]]
 name = "zeroc-diag"
 version = "0.6.0"
+dependencies = [
+ "zeroc-i18n",
+]
 
 [[package]]
 name = "zeroc-driver"
@@ -62,6 +71,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeroc-i18n"
+version = "0.6.0"
+
+[[package]]
 name = "zeroc-import"
 version = "0.6.0"
 dependencies = [
@@ -84,6 +97,7 @@ version = "0.6.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
+ "zeroc-i18n",
  "zeroc-import",
  "zeroc-parser",
 ]
@@ -94,6 +108,7 @@ version = "0.6.0"
 dependencies = [
  "zeroc-ast",
  "zeroc-diag",
+ "zeroc-i18n",
  "zeroc-lexer",
 ]
 

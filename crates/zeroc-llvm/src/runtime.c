@@ -21,6 +21,48 @@
 #include <unistd.h>
 #endif
 
+/* Language used by runtime error messages. The compiler driver passes
+ * ZERO_LANG_ZH=0/1 from the resolved i18n locale; manual clang builds fall
+ * back to ZERO_LANG / system environment. */
+#ifndef ZERO_LANG_ZH
+#define ZERO_LANG_ZH -1
+#endif
+
+static int zv_lang_zh(void) {
+#if ZERO_LANG_ZH >= 0
+    return ZERO_LANG_ZH;
+#else
+    const char *v = getenv("ZERO_LANG");
+    if (v && *v) {
+        if ((v[0] == 'z' || v[0] == 'Z') && (v[1] == 'h' || v[1] == 'H')) return 1;
+        if (v[0] == 'e' || v[0] == 'E' || v[0] == 'C' || v[0] == 'P') return 0;
+    }
+    v = getenv("LC_ALL");
+    if (v && *v) {
+        if ((v[0] == 'z' || v[0] == 'Z') && (v[1] == 'h' || v[1] == 'H')) return 1;
+        if (v[0] == 'e' || v[0] == 'E' || v[0] == 'C' || v[0] == 'P') return 0;
+    }
+    v = getenv("LC_MESSAGES");
+    if (v && *v) {
+        if ((v[0] == 'z' || v[0] == 'Z') && (v[1] == 'h' || v[1] == 'H')) return 1;
+        if (v[0] == 'e' || v[0] == 'E' || v[0] == 'C' || v[0] == 'P') return 0;
+    }
+    v = getenv("LANG");
+    if (v && *v) {
+        if ((v[0] == 'z' || v[0] == 'Z') && (v[1] == 'h' || v[1] == 'H')) return 1;
+        if (v[0] == 'e' || v[0] == 'E' || v[0] == 'C' || v[0] == 'P') return 0;
+    }
+#ifdef _WIN32
+    {
+        wchar_t buf[85];
+        int n = GetUserDefaultLocaleName(buf, 85);
+        if (n > 1) return buf[0] == L'z' && buf[1] == L'h';
+    }
+#endif
+    return 0;
+#endif
+}
+
 /* With LTO the runtime is linked into the generated module; force-inline the
  * hot helpers so integer ops and truthiness become pure register code. */
 #ifdef ZERO_LTO
@@ -72,7 +114,7 @@ ZERO_HOT static void *zv_malloc(size_t n) {
         size_t cap = n > 65536 ? n : 65536;
         ZvBlock *b = (ZvBlock *)malloc(sizeof(ZvBlock) + cap);
         if (!b) {
-            fputs("out of memory\n", stderr);
+            fputs(zv_lang_zh() ? "内存不足\n" : "out of memory\n", stderr);
             exit(1);
         }
         b->next = zv_block;
@@ -353,10 +395,21 @@ ZERO_HOT ZVal *zero_ge(const ZVal *a, const ZVal *b) {
     return zero_bool(zv_cmp(a, b, &c) && c >= 0);
 }
 
+void zero_check_step(int64_t step) {
+    if (step == 0) {
+        fputs(zv_lang_zh() ? "循环步长不能为 0\n" : "loop step cannot be zero\n", stderr);
+        exit(1);
+    }
+}
+
 /* ---- type checks and conversions ---- */
 
 static void zv_fatal_type(const char *want, const ZVal *v) {
-    fprintf(stderr, "type error: expected %s, got %s\n", want, zv_type_name(v));
+    if (zv_lang_zh()) {
+        fprintf(stderr, "类型错误：期望 %s，实际 %s\n", want, zv_type_name(v));
+    } else {
+        fprintf(stderr, "type error: expected %s, got %s\n", want, zv_type_name(v));
+    }
     exit(1);
 }
 
@@ -494,7 +547,7 @@ ZVal *zero_input_s(void) {
     size_t cap = 64, len = 0;
     char *buf = (char *)malloc(cap);
     if (!buf) {
-        fputs("out of memory\n", stderr);
+        fputs(zv_lang_zh() ? "内存不足\n" : "out of memory\n", stderr);
         exit(1);
     }
     int ch;
@@ -503,7 +556,7 @@ ZVal *zero_input_s(void) {
             cap *= 2;
             char *nb = (char *)realloc(buf, cap);
             if (!nb) {
-                fputs("out of memory\n", stderr);
+                fputs(zv_lang_zh() ? "内存不足\n" : "out of memory\n", stderr);
                 exit(1);
             }
             buf = nb;
@@ -805,8 +858,7 @@ ZVal *zsubstr(const ZVal *a, const ZVal *start, const ZVal *len) {
     int64_t st = start->u.i < 0 ? 0 : start->u.i;
     int64_t l = len->u.i < 0 ? 0 : len->u.i;
     if (st > n) return zero_nil();
-    int64_t en = st + l;
-    if (en > n) en = n;
+    int64_t en = l > n - st ? n : st + l;
     int64_t boff = zv_utf8_offset(a->u.s.p, a->u.s.n, st);
     int64_t eoff = zv_utf8_offset(a->u.s.p, a->u.s.n, en);
     if (boff < 0) boff = a->u.s.n;
@@ -865,10 +917,13 @@ ZVal *zrepeat(const ZVal *a, const ZVal *n) {
     int64_t k = n->u.i;
     if (k <= 0) return zero_str("", 0);
     size_t l = (size_t)a->u.s.n;
-    char *buf = (char *)zv_malloc(l * (size_t)k + 1);
+    if (l > 0 && (uint64_t)k > (uint64_t)SIZE_MAX / (uint64_t)l) return zero_nil();
+    size_t total = l * (size_t)k;
+    if (total > (size_t)INT64_MAX) return zero_nil();
+    char *buf = (char *)zv_malloc(total + 1);
     for (int64_t i = 0; i < k; i++) memcpy(buf + (size_t)i * l, a->u.s.p, l);
-    buf[l * (size_t)k] = '\0';
-    ZVal *r = zero_str(buf, (int64_t)(l * (size_t)k));
+    buf[total] = '\0';
+    ZVal *r = zero_str(buf, (int64_t)total);
     return r;
 }
 
@@ -943,6 +998,10 @@ ZVal *zero_boot_arg(const ZVal *idx) {
     return zero_str(s ? s : "", (int64_t)(s ? strlen(s) : 0));
 }
 
+ZVal *zero_boot_locale(void) {
+    return zero_str(zv_lang_zh() ? "zh-CN" : "en", zv_lang_zh() ? 5 : 2);
+}
+
 static char *zv_boot_path(const ZVal *v) {
     if (!v || v->tag != ZV_STR) return zv_strdup_n("", 0);
     return zv_strdup_n(v->u.s.p, v->u.s.n);
@@ -968,7 +1027,12 @@ ZVal *zero_boot_read_file(const ZVal *path) {
         return zero_nil();
     }
     size_t n = fread(buf, 1, (size_t)sz, f);
+    int read_failed = ferror(f);
     fclose(f);
+    if (read_failed || n != (size_t)sz) {
+        free(buf);
+        return zero_nil();
+    }
     buf[n] = '\0';
     ZVal *r = zero_str(buf, (int64_t)n);
     free(buf);
@@ -1117,9 +1181,17 @@ ZVal *zero_boot_sb_new(void) {
 }
 
 static void zv_boot_sb_write(ZBootSb *sb, const char *p, size_t n) {
-    if (sb->len + n + 1 > sb->cap) {
+    if (n > SIZE_MAX - sb->len - 1) return;
+    size_t need = sb->len + n + 1;
+    if (need > sb->cap) {
         size_t cap = sb->cap ? sb->cap : 64;
-        while (cap < sb->len + n + 1) cap *= 2;
+        while (cap < need) {
+            if (cap > SIZE_MAX / 2) {
+                cap = need;
+                break;
+            }
+            cap *= 2;
+        }
         char *nb = (char *)realloc(sb->buf, cap);
         if (!nb) return;
         sb->buf = nb;
@@ -1229,7 +1301,7 @@ ZVal *zero_boot_byte_substr(const ZVal *s, const ZVal *start, const ZVal *len) {
     int64_t st = start->u.i < 0 ? 0 : start->u.i;
     if (st > s->u.s.n) st = s->u.s.n;
     int64_t l = len->u.i < 0 ? 0 : len->u.i;
-    if (st + l > s->u.s.n) l = s->u.s.n - st;
+    if (l > s->u.s.n - st) l = s->u.s.n - st;
     return zero_str(s->u.s.p + st, l);
 }
 

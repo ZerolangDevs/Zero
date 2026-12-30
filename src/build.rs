@@ -6,10 +6,27 @@ use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroc_driver as driver;
+use zeroc_i18n as i18n;
+use zeroc_i18n::tr;
 use zeroc_import as import;
 use zeroc_llvm as llvm;
 
 use crate::commands::render_error;
+
+fn print_error(msg: &str) {
+    let msg = i18n::localize(msg);
+    eprintln!("{}", tr!("error: {}", msg = msg));
+}
+
+fn print_note(msg: &str) {
+    let msg = i18n::localize(msg);
+    eprintln!("{}", tr!("note: {}", msg = msg));
+}
+
+fn print_warning(msg: &str) {
+    let msg = i18n::localize(msg);
+    eprintln!("{}", tr!("warning: {}", msg = msg));
+}
 
 /// Selected target triple: explicit `--target`, or the host triple.
 fn effective_target<'a>(target: Option<&'a str>) -> &'a str {
@@ -38,19 +55,23 @@ pub fn emit_rust(input: &Path, output: Option<&Path>) -> ExitCode {
     match output {
         Some(out) => {
             if let Err(e) = std::fs::write(out, &code) {
-                eprintln!("error: cannot write '{}': {e}", out.display());
+                print_error(&tr!(
+                    "cannot write '{}': {}",
+                    path = out.display(),
+                    error = e
+                ));
                 return ExitCode::FAILURE;
             }
-            println!("✓ generated {}", out.display());
+            println!("{}", tr!("✓ generated {}", path = out.display()));
             if uses_win {
-                eprintln!(
-                    "note: this program uses `win`; compile it as a Cargo project with Slint"
-                );
+                print_note(&tr!(
+                    "this program uses `win`; compile it as a Cargo project with Slint"
+                ));
             }
             if uses_net {
-                eprintln!(
-                    "note: this program uses `network`; compile it as a Cargo project with `ureq`"
-                );
+                print_note(&tr!(
+                    "this program uses `network`; compile it as a Cargo project with `ureq`"
+                ));
             }
             ExitCode::SUCCESS
         }
@@ -69,27 +90,35 @@ pub fn emit_llvm(input: &Path, output: Option<&Path>, target: Option<&str>) -> E
     };
     let choice = driver::select_backend(&analysis);
     if choice.backend == driver::Backend::Rust {
-        eprintln!(
-            "error: this program needs the Rust backend ({}); -llvm cannot compile it",
-            choice.reason.unwrap_or("Rust-only feature")
-        );
+        let reason = i18n::localize(choice.reason.unwrap_or("Rust-only feature"));
+        print_error(&tr!(
+            "this program needs the Rust backend ({}); -llvm cannot compile it",
+            reason = reason
+        ));
         return ExitCode::FAILURE;
     }
     let eff_target = effective_target(target);
     let module = match driver::emit_llvm_for(&analysis, Some(eff_target)) {
         Ok(m) => m,
         Err(unsupported) => {
-            eprintln!("error: LLVM backend cannot compile this program: {unsupported}");
+            print_error(&tr!(
+                "LLVM backend cannot compile this program: {}",
+                unit = unsupported
+            ));
             return ExitCode::FAILURE;
         }
     };
     match output {
         Some(out) => {
             if let Err(e) = std::fs::write(out, &module.ir) {
-                eprintln!("error: cannot write '{}': {e}", out.display());
+                print_error(&tr!(
+                    "cannot write '{}': {}",
+                    path = out.display(),
+                    error = e
+                ));
                 return ExitCode::FAILURE;
             }
-            println!("✓ generated {}", out.display());
+            println!("{}", tr!("✓ generated {}", path = out.display()));
             ExitCode::SUCCESS
         }
         None => {
@@ -139,31 +168,42 @@ pub fn build_native(
     let choice = driver::select_backend(&analysis);
     if choice.backend == driver::Backend::Rust {
         if let Some(reason) = choice.reason {
-            eprintln!("note: using Rust backend ({reason})");
+            print_note(&tr!(
+                "using Rust backend ({})",
+                reason = i18n::localize(reason)
+            ));
         }
     } else {
         match driver::emit_llvm_for(&analysis, Some(eff_target)) {
             Ok(module) => {
                 let ll_path = PathBuf::from(format!("{stem}.ll"));
                 if let Err(e) = std::fs::write(&ll_path, &module.ir) {
-                    eprintln!("error: cannot write '{}': {e}", ll_path.display());
+                    print_error(&tr!(
+                        "cannot write '{}': {}",
+                        path = ll_path.display(),
+                        error = e
+                    ));
                     return ExitCode::FAILURE;
                 }
-                println!("✓ generated {}", ll_path.display());
+                println!("{}", tr!("✓ generated {}", path = ll_path.display()));
                 match build_with_clang(&ll_path, &exe_path, opt, Some(eff_target)) {
                     Ok(()) => {
-                        println!("✓ built {}", exe_path.display());
+                        println!("{}", tr!("✓ built {}", path = exe_path.display()));
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
-                        eprintln!("note: LLVM build failed ({e}); falling back to Rust backend");
+                        print_note(&tr!(
+                            "LLVM build failed ({}); falling back to Rust backend",
+                            error = i18n::localize(&e)
+                        ));
                     }
                 }
             }
             Err(unsupported) => {
-                eprintln!(
-                    "note: LLVM backend cannot compile this program ({unsupported}); using Rust backend"
-                );
+                print_note(&tr!(
+                    "LLVM backend cannot compile this program ({}); using Rust backend",
+                    unit = unsupported
+                ));
             }
         }
     }
@@ -172,10 +212,14 @@ pub fn build_native(
     let code = driver::emit_rust(&analysis);
     let rust_path = PathBuf::from(format!("{stem}.rs"));
     if let Err(e) = std::fs::write(&rust_path, &code) {
-        eprintln!("error: cannot write '{}': {e}", rust_path.display());
+        print_error(&tr!(
+            "cannot write '{}': {}",
+            path = rust_path.display(),
+            error = e
+        ));
         return ExitCode::FAILURE;
     }
-    println!("✓ generated {}", rust_path.display());
+    println!("{}", tr!("✓ generated {}", path = rust_path.display()));
 
     let uses_win = analysis.loader.win_imported;
     let uses_net = analysis.loader.net_imported;
@@ -200,11 +244,11 @@ pub fn build_native(
     };
     match result {
         Ok(()) => {
-            println!("✓ built {}", exe_path.display());
+            println!("{}", tr!("✓ built {}", path = exe_path.display()));
             ExitCode::SUCCESS
         }
         Err(msg) => {
-            eprintln!("error: {msg}");
+            print_error(&msg);
             ExitCode::FAILURE
         }
     }
@@ -309,8 +353,13 @@ fn build_with_clang(
     }
     match link_llvm(ll_path, exe_path, opt, target, true) {
         Ok(()) => Ok(()),
-        Err(lto_err) => link_llvm(ll_path, exe_path, opt, target, false)
-            .map_err(|e| format!("{e} (LTO attempt: {lto_err})")),
+        Err(lto_err) => link_llvm(ll_path, exe_path, opt, target, false).map_err(|e| {
+            tr!(
+                "{} (LTO attempt: {})",
+                error = i18n::localize(&e),
+                attempt = i18n::localize(&lto_err)
+            )
+        }),
     }
 }
 
@@ -328,11 +377,21 @@ fn link_llvm(
         .unwrap_or_else(|_| "clang".to_string());
     let opt_flag = clang_opt_flag(opt);
     let effective = target.unwrap_or(driver::host_target());
+    let lang_zh = if i18n::current() == i18n::Locale::ZhCn {
+        1
+    } else {
+        0
+    };
 
     // 1) Runtime object: cached per runtime source / target / opt / clang / LTO.
     let cache_dir = std::env::temp_dir().join("zero-llvm-cache");
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("cannot create '{}': {e}", cache_dir.display()))?;
+    std::fs::create_dir_all(&cache_dir).map_err(|e| {
+        tr!(
+            "cannot create '{}': {}",
+            path = cache_dir.display(),
+            error = e
+        )
+    })?;
     let key = fnv1a(&[
         llvm::RUNTIME_C.as_bytes(),
         target.unwrap_or("host").as_bytes(),
@@ -340,6 +399,8 @@ fn link_llvm(
         clang.as_bytes(),
         if lto { b"lto" } else { b"no-lto" },
         b"gc-sections-v1",
+        i18n::current().tag().as_bytes(),
+        b"i18n-v1",
     ]);
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
     let rt_obj = cache_dir.join(format!("runtime-{key:016x}.{obj_ext}"));
@@ -352,10 +413,11 @@ fn link_llvm(
         let rt_src = cache_dir.join(format!("runtime-{stamp}.c"));
         let rt_tmp = cache_dir.join(format!("runtime-{stamp}.{obj_ext}"));
         std::fs::write(&rt_src, llvm::RUNTIME_C)
-            .map_err(|e| format!("cannot write runtime: {e}"))?;
+            .map_err(|e| tr!("cannot write runtime: {}", error = e))?;
         let mut cc = Command::new(&clang);
         clang_target_args(&mut cc, target);
         cc.arg(opt_flag);
+        cc.arg(format!("-DZERO_LANG_ZH={lang_zh}"));
         if !is_apple_target(effective) {
             cc.arg("-ffunction-sections").arg("-fdata-sections");
         }
@@ -365,21 +427,21 @@ fn link_llvm(
         cc.arg("-c").arg(&rt_src).arg("-o").arg(&rt_tmp);
         let output = cc
             .output()
-            .map_err(|e| format!("cannot run '{clang}': {e}"))?;
+            .map_err(|e| tr!("cannot run '{}': {}", tool = clang, error = e))?;
         let _ = std::fs::remove_file(&rt_src);
         if !output.status.success() {
             let _ = std::fs::remove_file(&rt_tmp);
             let detail = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
+            return Err(tr!(
                 "clang failed to compile the C runtime ({}): {}",
-                output.status,
-                detail.trim()
+                status = output.status,
+                detail = detail.trim()
             ));
         }
         // Rename into place; tolerate another `zero` process winning the race.
         if std::fs::rename(&rt_tmp, &rt_obj).is_err() && !rt_obj.is_file() {
             let _ = std::fs::remove_file(&rt_tmp);
-            return Err("cannot store cached runtime object".to_string());
+            return Err(tr!("cannot store cached runtime object"));
         }
     }
 
@@ -400,14 +462,14 @@ fn link_llvm(
     cmd.arg("-lm");
     let output = cmd
         .output()
-        .map_err(|e| format!("cannot run '{clang}': {e}"))?;
+        .map_err(|e| tr!("cannot run '{}': {}", tool = clang, error = e))?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!(
+        Err(tr!(
             "clang exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status = output.status,
+            detail = String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
 }
@@ -417,7 +479,10 @@ fn link_llvm(
 pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8, target: Option<&str>) -> ExitCode {
     let wasm_target = target.unwrap_or("wasm32-unknown-unknown");
     if !wasm_target.starts_with("wasm32") {
-        eprintln!("error: -wasm / --target expects a wasm32 target, got '{wasm_target}'");
+        print_error(&tr!(
+            "-wasm / --target expects a wasm32 target, got '{}'",
+            target = wasm_target
+        ));
         return ExitCode::FAILURE;
     }
     let analysis = match analyze_or_fail(input) {
@@ -425,17 +490,21 @@ pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8, target: Option<&
         Err(code) => return code,
     };
     if analysis.loader.win_imported {
-        eprintln!("error: -wasm is not supported for `win` (Slint) programs");
+        print_error(&tr!("-wasm is not supported for `win` (Slint) programs"));
         return ExitCode::FAILURE;
     }
     let code = driver::emit_rust(&analysis);
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let rust_path = PathBuf::from(format!("{stem}.rs"));
     if let Err(e) = std::fs::write(&rust_path, &code) {
-        eprintln!("error: cannot write '{}': {e}", rust_path.display());
+        print_error(&tr!(
+            "cannot write '{}': {}",
+            path = rust_path.display(),
+            error = e
+        ));
         return ExitCode::FAILURE;
     }
-    println!("✓ generated {}", rust_path.display());
+    println!("{}", tr!("✓ generated {}", path = rust_path.display()));
 
     let wasm_path = match output {
         Some(p) => p.to_path_buf(),
@@ -451,14 +520,17 @@ pub fn build_wasm(input: &Path, output: Option<&Path>, opt: u8, target: Option<&
         .and_then(|s| Ok(s.success()));
     match status {
         Ok(true) => {
-            println!("✓ built {}", wasm_path.display());
+            println!("{}", tr!("✓ built {}", path = wasm_path.display()));
             if wasm_target == "wasm32-unknown-unknown" {
                 emit_wasm_glue(&wasm_path);
             }
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("error: wasm build failed (hint: `rustup target add {wasm_target}`)");
+            print_error(&tr!(
+                "wasm build failed (hint: `rustup target add {}`)",
+                target = wasm_target
+            ));
             ExitCode::FAILURE
         }
     }
@@ -470,7 +542,7 @@ fn emit_wasm_glue(wasm_path: &Path) {
     let template = match import::std_asset("wasm_runtime.js") {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("warning: {e}");
+            print_warning(&e);
             return;
         }
     };
@@ -481,15 +553,22 @@ fn emit_wasm_glue(wasm_path: &Path) {
     let glue_path = wasm_path.with_extension("js");
     let glue = template.replace("<STEM>", stem);
     if let Err(e) = std::fs::write(&glue_path, glue) {
-        eprintln!("warning: cannot write '{}': {e}", glue_path.display());
+        print_warning(&tr!(
+            "cannot write '{}': {}",
+            path = glue_path.display(),
+            error = e
+        ));
         return;
     }
-    println!("✓ built {} (runtime glue)", glue_path.display());
     println!(
-        "note: run with `node {}` or load {} in a browser",
-        glue_path.display(),
-        wasm_path.display()
+        "{}",
+        tr!("✓ built {} (runtime glue)", path = glue_path.display())
     );
+    print_note(&tr!(
+        "run with `node {}` or load {} in a browser",
+        script = glue_path.display(),
+        module = wasm_path.display()
+    ));
 }
 
 /// Build a program that needs external crates (`win` -> Slint, `network` ->
@@ -512,7 +591,8 @@ fn build_with_cargo(
     let main_rs = app_dir.join("src").join("main.rs");
     std::fs::create_dir_all(main_rs.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(app_dir.join(".cargo")).map_err(|e| e.to_string())?;
-    std::fs::copy(rust_path, &main_rs).map_err(|e| format!("cannot copy generated code: {e}"))?;
+    std::fs::copy(rust_path, &main_rs)
+        .map_err(|e| tr!("cannot copy generated code: {}", error = e))?;
 
     let deps_toml: Vec<String> = deps
         .iter()
@@ -552,9 +632,14 @@ fn build_with_cargo(
     if let Some(t) = target {
         cmd.arg("--target").arg(t);
     }
-    let status = cmd.status().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let status = cmd
+        .status()
+        .map_err(|e| tr!("cannot run cargo: {}", error = e))?;
     if !status.success() {
-        return Err(format!("cargo failed to build '{}'", rust_path.display()));
+        return Err(tr!(
+            "cargo failed to build '{}'",
+            path = rust_path.display()
+        ));
     }
 
     let suffix = exe_suffix_for(effective_target(target));
@@ -571,7 +656,7 @@ fn build_with_cargo(
             .join(&bin),
         None => parent.join(".zeroc_target").join(profile).join(&bin),
     };
-    std::fs::copy(&exe, exe_path).map_err(|e| format!("cannot copy built exe: {e}"))?;
+    std::fs::copy(&exe, exe_path).map_err(|e| tr!("cannot copy built exe: {}", error = e))?;
     Ok(())
 }
 
@@ -588,7 +673,9 @@ fn build_with_rustc(
     if run_rustc(rust_path, exe_path, opt, target, None, false)? {
         return Ok(());
     }
-    eprintln!("note: rustc failed with the default linker, retrying with the bundled rust-lld...");
+    print_note(&tr!(
+        "rustc failed with the default linker, retrying with the bundled rust-lld..."
+    ));
     if let Some(lld) = find_rust_lld() {
         let lld = lld.display().to_string();
         if run_rustc(rust_path, exe_path, opt, target, Some(&lld), false)? {
@@ -598,7 +685,10 @@ fn build_with_rustc(
             return Ok(());
         }
     }
-    Err(format!("rustc failed to build '{}'", rust_path.display()))
+    Err(tr!(
+        "rustc failed to build '{}'",
+        path = rust_path.display()
+    ))
 }
 
 /// Run `rustc` once with the given linker options.
@@ -622,7 +712,9 @@ fn run_rustc(
     if self_contained {
         cmd.arg("-C").arg("link-self-contained=yes");
     }
-    let status = cmd.status().map_err(|e| format!("cannot run rustc: {e}"))?;
+    let status = cmd
+        .status()
+        .map_err(|e| tr!("cannot run rustc: {}", error = e))?;
     Ok(status.success())
 }
 

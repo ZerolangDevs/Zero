@@ -7,6 +7,7 @@ edition = "2021"
 zeroc-diag = { path = "crates/zeroc-diag" }
 zeroc-driver = { path = "crates/zeroc-driver" }
 zeroc-fmt = { path = "crates/zeroc-fmt" }
+zeroc-i18n = { path = "crates/zeroc-i18n" }
 zeroc-import = { path = "crates/zeroc-import" }
 zeroc-llvm = { path = "crates/zeroc-llvm" }
 
@@ -17,3 +18,7 @@ path = "src/main.rs"
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+
+[dev-dependencies]
+zeroc-diag = { path = "crates/zeroc-diag" }
+zeroc-parser = { path = "crates/zeroc-parser" }

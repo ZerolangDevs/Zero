@@ -21,6 +21,7 @@ pub const IO_FUNCTIONS: &[&str] = &[
 pub const BOOT_FUNCTIONS: &[(&str, usize, &str)] = &[
     ("argCount", 0, "zero_boot_argc"),
     ("argAt", 1, "zero_boot_arg"),
+    ("locale", 0, "zero_boot_locale"),
     ("readFile", 1, "zero_boot_read_file"),
     ("writeFile", 2, "zero_boot_write_file"),
     ("exitProcess", 1, "zero_boot_exit"),

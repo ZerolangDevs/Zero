@@ -5,6 +5,57 @@
 //! scope analysis -> backend, so the CLI, `-errors` scan and future tools
 //! (LSP, formatter, tests) all share one pipeline.
 
+fn read_source_file(input: &Path) -> Result<String, CompileError> {
+    use std::io::Read;
+    let file = input.display().to_string();
+    let mut f = std::fs::File::open(input).map_err(|e| {
+        CompileError::new(
+            format!("cannot read '{}': {e}", input.display()),
+            file.clone(),
+        )
+    })?;
+    if let Ok(meta) = f.metadata() {
+        if meta.len() > zeroc_diag::MAX_SOURCE_BYTES as u64 {
+            return Err(CompileError::new(
+                format!(
+                    "source file is too large ({} bytes, maximum {})",
+                    meta.len(),
+                    zeroc_diag::MAX_SOURCE_BYTES
+                ),
+                file,
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    f.by_ref()
+        .take(zeroc_diag::MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            CompileError::new(
+                format!("cannot read '{}': {e}", input.display()),
+                file.clone(),
+            )
+        })?;
+    if bytes.len() > zeroc_diag::MAX_SOURCE_BYTES {
+        return Err(CompileError::new(
+            format!(
+                "source file is too large ({} bytes, maximum {})",
+                bytes.len(),
+                zeroc_diag::MAX_SOURCE_BYTES
+            ),
+            file,
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        CompileError::new(
+            format!(
+                "cannot read '{}': stream did not contain valid UTF-8",
+                input.display()
+            ),
+            file,
+        )
+    })
+}
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -37,12 +88,7 @@ pub struct CheckResult {
 /// Returns the first error encountered.
 pub fn analyze(input: &Path) -> Result<Analysis, CompileError> {
     let file = input.display().to_string();
-    let src = std::fs::read_to_string(input).map_err(|e| {
-        CompileError::new(
-            format!("cannot read '{}': {e}", input.display()),
-            file.clone(),
-        )
-    })?;
+    let src = read_source_file(input)?;
 
     let prog = parser::parse(&src, &file)?;
     if let Some(err) = check_entry(&prog, &file) {
@@ -87,15 +133,12 @@ pub fn analyze(input: &Path) -> Result<Analysis, CompileError> {
 /// Collect every syntax and semantic error (used by `-errors`).
 pub fn check(input: &Path) -> CheckResult {
     let file = input.display().to_string();
-    let src = match std::fs::read_to_string(input) {
+    let src = match read_source_file(input) {
         Ok(s) => s,
         Err(e) => {
             return CheckResult {
                 src: String::new(),
-                errors: vec![CompileError::new(
-                    format!("cannot read '{}': {e}", input.display()),
-                    file,
-                )],
+                errors: vec![e],
             };
         }
     };

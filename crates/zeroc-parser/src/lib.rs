@@ -16,11 +16,17 @@
 //! ```
 
 use crate::ast::*;
-use crate::diag::{line_col, CompileError, Span};
+use crate::diag::{CompileError, Span};
 use crate::lexer::{scan_raw_block, Lexer, TokKind, Token};
 pub use zeroc_ast as ast;
 pub use zeroc_diag as diag;
 pub use zeroc_lexer as lexer;
+
+const MAX_STMT_DEPTH: usize = 32;
+const MAX_EXPR_DEPTH: usize = 24;
+const MAX_EXPR_NODES: usize = 128;
+const MAX_TOKENS: usize = 100_000;
+const MAX_ELSE_IFS: usize = 64;
 
 pub struct Parser<'a> {
     src: &'a str,
@@ -41,21 +47,55 @@ pub struct Parser<'a> {
     /// True once `import server` has been seen: `server.route(...)` etc.
     /// are enabled.
     server_enabled: bool,
+    stmt_depth: usize,
+    expr_depth: usize,
+    expr_nodes: usize,
+    tokens_read: usize,
+    line_starts: Vec<usize>,
 }
 
 /// Parse a source file into a program.
 pub fn parse(src: &str, file: &str) -> Result<Program, CompileError> {
+    if src.len() > crate::diag::MAX_SOURCE_BYTES {
+        return Err(CompileError::new(
+            format!(
+                "source file is too large ({} bytes, maximum {})",
+                src.len(),
+                crate::diag::MAX_SOURCE_BYTES
+            ),
+            file,
+        ));
+    }
     Parser::new(src, file).parse_program()
 }
 
 /// Parse a source file into a program, collecting every syntax error:
 /// after each error parsing resumes on the next line.
 pub fn parse_collect(src: &str, file: &str) -> (Program, Vec<CompileError>) {
+    if src.len() > crate::diag::MAX_SOURCE_BYTES {
+        return (
+            Program { items: Vec::new() },
+            vec![CompileError::new(
+                format!(
+                    "source file is too large ({} bytes, maximum {})",
+                    src.len(),
+                    crate::diag::MAX_SOURCE_BYTES
+                ),
+                file,
+            )],
+        );
+    }
     Parser::new(src, file).parse_program_collect()
 }
 
 impl<'a> Parser<'a> {
     fn new(src: &'a str, file: &str) -> Self {
+        let mut line_starts = vec![0usize];
+        for (index, byte) in src.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(index + 1);
+            }
+        }
         Parser {
             src,
             file: file.to_string(),
@@ -66,6 +106,11 @@ impl<'a> Parser<'a> {
             win_enabled: false,
             network_enabled: false,
             server_enabled: false,
+            stmt_depth: 0,
+            expr_depth: 0,
+            expr_nodes: 0,
+            tokens_read: 0,
+            line_starts,
         }
     }
 
@@ -79,6 +124,14 @@ impl<'a> Parser<'a> {
                 }
                 e
             })?;
+            self.tokens_read += 1;
+            if self.tokens_read > MAX_TOKENS {
+                return Err(CompileError::at(
+                    format!("too many tokens (maximum {MAX_TOKENS})"),
+                    self.file.clone(),
+                    tok.span,
+                ));
+            }
             self.lookahead.push(tok);
         }
         Ok(())
@@ -134,7 +187,7 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokKind::Ident(name) => Ok((name, tok.span)),
             other => Err(CompileError::at(
-                format!("expected {what}, found {other:?}"),
+                format!("expected {}, found {other:?}", zeroc_i18n::localize(what)),
                 self.file.clone(),
                 tok.span,
             )),
@@ -158,9 +211,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let tok = self.peek()?.clone();
-        let (last_line, _) = line_col(self.src, self.last_end);
-        let (next_line, _) = line_col(self.src, tok.span.start);
-        if next_line > last_line {
+        if self.line_of(tok.span.start) > self.line_of(self.last_end) {
             return Ok(()); // newline terminates the statement
         }
         Err(CompileError::at(
@@ -224,13 +275,14 @@ impl<'a> Parser<'a> {
     /// Error recovery: discard the tokens left on the current line so the
     /// next parse attempt starts on the following line.
     fn recover_line(&mut self) -> Result<(), CompileError> {
-        let line = line_col(self.src, self.peek()?.span.start).0;
+        let start = self.peek()?.span.start;
+        let line = self.line_of(start);
         loop {
             if self.at(&TokKind::Eof)? {
                 break;
             }
-            let tok_line = line_col(self.src, self.peek()?.span.start).0;
-            if tok_line != line {
+            let tok_start = self.peek()?.span.start;
+            if self.line_of(tok_start) != line {
                 break;
             }
             self.next()?;
@@ -303,13 +355,14 @@ impl<'a> Parser<'a> {
 
     /// 1-based line number of a byte offset.
     fn line_of(&self, offset: usize) -> usize {
-        self.src[..offset.min(self.src.len())].matches('\n').count() + 1
+        let offset = offset.min(self.src.len());
+        self.line_starts.partition_point(|&start| start <= offset)
     }
 
     /// Leading whitespace width of the line containing `offset`.
     fn line_indent(&self, offset: usize) -> usize {
-        let offset = offset.min(self.src.len());
-        let line_start = self.src[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line = self.line_of(offset);
+        let line_start = self.line_starts[line.saturating_sub(1)];
         self.src[line_start..]
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
@@ -365,6 +418,14 @@ impl<'a> Parser<'a> {
             let next_start = self.peek()?.span.start;
             let same_indent = self.line_indent(next_start) == if_indent;
             if same_indent && self.at(&TokKind::ElseIf)? {
+                if else_ifs.len() >= MAX_ELSE_IFS {
+                    let span = self.peek()?.span;
+                    return Err(CompileError::at(
+                        format!("too many else_if branches (maximum {MAX_ELSE_IFS})"),
+                        self.file.clone(),
+                        span,
+                    ));
+                }
                 self.next()?;
                 let econd = self.parse_expr()?;
                 self.expect(&TokKind::Colon)?;
@@ -469,6 +530,18 @@ impl<'a> Parser<'a> {
             };
             let start = from.unwrap_or(Expr::Int(0, kw.span));
             let step = step.unwrap_or(Expr::Int(1, kw.span));
+            let zero_step = match &step {
+                Expr::Int(0, span) => Some(*span),
+                Expr::Float(value, span) if *value == 0.0 => Some(*span),
+                _ => None,
+            };
+            if let Some(span) = zero_step {
+                return Err(CompileError::at(
+                    "loop step cannot be zero",
+                    self.file.clone(),
+                    span,
+                ));
+            }
             self.expect(&TokKind::Colon)?;
             let body = self.parse_control_body()?;
             return Ok(Stmt::For {
@@ -725,6 +798,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.peek()?.span;
+        if self.stmt_depth >= MAX_STMT_DEPTH {
+            return Err(CompileError::at(
+                format!("statement nesting is too deep (maximum {MAX_STMT_DEPTH})"),
+                self.file.clone(),
+                span,
+            ));
+        }
+        self.stmt_depth += 1;
+        let result = self.parse_stmt_inner();
+        self.stmt_depth -= 1;
+        result
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, CompileError> {
         // `name<win> = { ... }` creates a window (requires `import win`).
         let is_win_create = matches!(self.peek()?.kind, TokKind::Ident(_))
             && matches!(self.peek2()?.kind, TokKind::Lt)
@@ -956,7 +1044,24 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, CompileError> {
-        self.parse_binary(0)
+        let outermost = self.expr_nodes == 0;
+        let result = self.parse_binary(0);
+        if outermost {
+            self.expr_nodes = 0;
+        }
+        result
+    }
+
+    fn bump_expr(&mut self, span: Span) -> Result<(), CompileError> {
+        self.expr_nodes += 1;
+        if self.expr_nodes > MAX_EXPR_NODES {
+            return Err(CompileError::at(
+                format!("expression is too complex (maximum {MAX_EXPR_NODES} nodes)"),
+                self.file.clone(),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     /// Pratt parser: left-associative binary operators with precedence.
@@ -969,6 +1074,7 @@ impl<'a> Parser<'a> {
             self.next()?;
             let rhs = self.parse_binary(prec + 1)?;
             let span = Span::new(lhs.span().start, rhs.span().end);
+            self.bump_expr(span)?;
             lhs = Expr::Binary {
                 op,
                 lhs: Box::new(lhs),
@@ -1010,6 +1116,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
+        if self.expr_depth >= MAX_EXPR_DEPTH {
+            let span = self.peek()?.span;
+            return Err(CompileError::at(
+                format!("expression nesting is too deep (maximum {MAX_EXPR_DEPTH})"),
+                self.file.clone(),
+                span,
+            ));
+        }
+        self.expr_depth += 1;
+        let result = self.parse_unary_inner();
+        self.expr_depth -= 1;
+        result
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, CompileError> {
         let tok = self.peek()?.clone();
         let (op, operand) = match tok.kind {
             TokKind::Minus => {
@@ -1023,6 +1144,7 @@ impl<'a> Parser<'a> {
             _ => return self.parse_primary(),
         };
         let end = operand.span().end;
+        self.bump_expr(tok.span)?;
         Ok(Expr::Unary {
             op,
             operand: Box::new(operand),
@@ -1032,6 +1154,7 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
         let tok = self.next()?;
+        self.bump_expr(tok.span)?;
         let expr = match tok.kind {
             TokKind::Int(v) => Expr::Int(v, tok.span),
             TokKind::Float(v) => Expr::Float(v, tok.span),

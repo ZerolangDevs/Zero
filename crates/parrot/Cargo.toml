@@ -7,3 +7,6 @@ description = "parrot: a cockatiel serving the cat - Zero package manager (insta
 [[bin]]
 name = "parrot"
 path = "src/main.rs"
+
+[dependencies]
+zeroc-i18n = { path = "../zeroc-i18n" }

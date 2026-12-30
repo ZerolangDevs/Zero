@@ -25,6 +25,8 @@ OPTIONS:
     -o <output>   Output path: executable (default), .rs (-rust), .ll (-llvm), .wasm (-wasm)
     --target <triple>  Cross-compile target triple, e.g. x86_64-unknown-linux-musl,
                   aarch64-unknown-linux-gnu, wasm32-unknown-unknown
+    --lang <locale>    Override language for this run: en, zh-CN, or system
+    --set-lang <locale> Persist language setting: en, zh-CN, or system
     -h, --help    Show this help
 
 EXAMPLES:
@@ -33,6 +35,11 @@ EXAMPLES:
     zero hello.zero -rust -o hello.rs
     zero hello.zero -wasm -o hello.wasm
 ";
+
+/// Localized help text for the current locale.
+pub fn usage() -> String {
+    zeroc_i18n::localize(USAGE)
+}
 
 /// Compilation / tool mode selected on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,23 +100,23 @@ pub fn parse(args: &[String]) -> Result<ParseOutcome, String> {
                 i += 1;
                 match args.get(i) {
                     Some(t) => target = Some(t.clone()),
-                    None => return Err("missing triple after '--target'".to_string()),
+                    None => return Err(zeroc_i18n::tr!("missing triple after '--target'")),
                 }
             }
             "-o" => {
                 i += 1;
                 match args.get(i) {
                     Some(path) => output = Some(PathBuf::from(path)),
-                    None => return Err("missing path after '-o'".to_string()),
+                    None => return Err(zeroc_i18n::tr!("missing path after '-o'")),
                 }
             }
             "-h" | "--help" => return Ok(ParseOutcome::Help),
             other if input.is_none() => input = Some(PathBuf::from(other)),
-            other => return Err(format!("unexpected argument '{other}'")),
+            other => return Err(zeroc_i18n::tr!("unexpected argument '{}'", other = other)),
         }
         i += 1;
     }
-    let input = input.ok_or_else(|| "missing input file".to_string())?;
+    let input = input.ok_or_else(|| zeroc_i18n::tr!("missing input file"))?;
     Ok(ParseOutcome::Run(Cli {
         input,
         output,
@@ -121,9 +128,9 @@ pub fn parse(args: &[String]) -> Result<ParseOutcome, String> {
 
 fn set_mode(slot: &mut Option<Mode>, m: Mode) -> Result<(), String> {
     match slot {
-        Some(prev) if *prev != m => {
-            Err("choose one of -rust / -llvm / -wasm / -errors / fmt (not both)".to_string())
-        }
+        Some(prev) if *prev != m => Err(zeroc_i18n::tr!(
+            "choose one of -rust / -llvm / -wasm / -errors / fmt (not both)"
+        )),
         _ => {
             *slot = Some(m);
             Ok(())

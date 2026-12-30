@@ -26,6 +26,10 @@ use crate::scope::{FnInfo, BOOT_FUNCTIONS, IO_FUNCTIONS};
 mod stdlib;
 
 use stdlib::{builtin_use, std_source};
+
+const MAX_IMPORT_DEPTH: usize = 32;
+const MAX_IMPORTED_FILES: usize = 128;
+const MAX_TOTAL_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 pub use stdlib::{std_asset, BUILTIN_IMPORTS, STD_DEPS};
 
 pub struct Loader {
@@ -56,6 +60,7 @@ pub struct Loader {
     imported_files: HashSet<PathBuf>,
     builtin_set: HashSet<String>,
     std_set: HashSet<String>,
+    imported_bytes: usize,
 }
 
 impl Loader {
@@ -75,6 +80,7 @@ impl Loader {
             imported_files: HashSet::new(),
             builtin_set: HashSet::new(),
             std_set: HashSet::new(),
+            imported_bytes: 0,
         }
     }
 
@@ -161,10 +167,22 @@ impl Loader {
     /// Load all headers reachable from `prog` (recursively).
     pub fn load(&mut self, prog: &Program, file: &str) -> Result<(), CompileError> {
         let root = self.root_dir.clone();
-        self.load_program(prog, file, &root)
+        self.load_program(prog, file, &root, 0)
     }
 
-    fn load_program(&mut self, prog: &Program, file: &str, dir: &Path) -> Result<(), CompileError> {
+    fn load_program(
+        &mut self,
+        prog: &Program,
+        file: &str,
+        dir: &Path,
+        depth: usize,
+    ) -> Result<(), CompileError> {
+        if depth > MAX_IMPORT_DEPTH {
+            return Err(CompileError::new(
+                format!("import nesting is too deep (maximum {MAX_IMPORT_DEPTH})"),
+                file.to_string(),
+            ));
+        }
         let imports: Vec<_> = prog
             .items
             .iter()
@@ -233,6 +251,27 @@ impl Loader {
                 })?;
 
             let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !self.imported_files.contains(&canonical) {
+                let incoming = std::fs::metadata(&canonical)
+                    .map(|m| m.len().min(usize::MAX as u64) as usize)
+                    .unwrap_or(0);
+                if self.imported_bytes.saturating_add(incoming) > MAX_TOTAL_IMPORT_BYTES {
+                    return Err(CompileError::at(
+                        "imported headers exceed the total size limit",
+                        file.to_string(),
+                        imp.span,
+                    ));
+                }
+            }
+            if !self.imported_files.contains(&canonical)
+                && self.imported_files.len() >= MAX_IMPORTED_FILES
+            {
+                return Err(CompileError::at(
+                    format!("too many imported headers (maximum {MAX_IMPORTED_FILES})"),
+                    file.to_string(),
+                    imp.span,
+                ));
+            }
             if !self.imported_files.insert(canonical.clone()) {
                 continue; // already included once
             }
@@ -244,25 +283,15 @@ impl Loader {
                 .to_lowercase();
             match ext.as_str() {
                 "rs" => {
-                    let content = std::fs::read_to_string(&canonical).map_err(|e| {
-                        CompileError::at(
-                            format!("cannot read header '{}': {e}", canonical.display()),
-                            file.to_string(),
-                            imp.span,
-                        )
-                    })?;
+                    let content = read_header_file(&canonical, file, imp.span)?;
+                    self.imported_bytes += content.len();
                     self.register_rust_fns(&content);
                     self.rust_headers
                         .push((path.display().to_string(), content));
                 }
                 "zh" | "zero" => {
-                    let content = std::fs::read_to_string(&canonical).map_err(|e| {
-                        CompileError::at(
-                            format!("cannot read header '{}': {e}", canonical.display()),
-                            file.to_string(),
-                            imp.span,
-                        )
-                    })?;
+                    let content = read_header_file(&canonical, file, imp.span)?;
+                    self.imported_bytes += content.len();
                     let display = path.display().to_string();
                     let header_prog = parser::parse(&content, &display)?;
                     for f in header_prog.functions() {
@@ -274,7 +303,7 @@ impl Loader {
                     self.zero_headers
                         .push((display.clone(), header_prog.clone()));
                     let parent = path.parent().unwrap_or(Path::new("."));
-                    self.load_program(&header_prog, &display, parent)?;
+                    self.load_program(&header_prog, &display, parent, depth + 1)?;
                 }
                 other => {
                     return Err(CompileError::at(
@@ -458,6 +487,33 @@ fn find_third_party(root_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn read_header_file(
+    path: &Path,
+    importer: &str,
+    span: zeroc_diag::Span,
+) -> Result<String, CompileError> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > zeroc_diag::MAX_SOURCE_BYTES as u64 {
+            return Err(CompileError::at(
+                format!(
+                    "source file is too large ({} bytes, maximum {})",
+                    meta.len(),
+                    zeroc_diag::MAX_SOURCE_BYTES
+                ),
+                importer.to_string(),
+                span,
+            ));
+        }
+    }
+    std::fs::read_to_string(path).map_err(|e| {
+        CompileError::at(
+            format!("cannot read header '{}': {e}", path.display()),
+            importer.to_string(),
+            span,
+        )
+    })
 }
 
 #[cfg(test)]

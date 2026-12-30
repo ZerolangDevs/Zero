@@ -4,6 +4,7 @@ version = "0.6.0"
 edition = "2021"
 
 [dependencies]
+zeroc-i18n = { path = "../zeroc-i18n" }
 zeroc-ast = { path = "../zeroc-ast" }
 zeroc-diag = { path = "../zeroc-diag" }
 zeroc-import = { path = "../zeroc-import" }

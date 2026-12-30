@@ -131,8 +131,187 @@ func locLine(loc): listGet(loc, 2)
 func locCol(loc): listGet(loc, 3)
 func nodeLoc(node): listGet(node, listLen(node) - 1)
 
+func findBytes(s, needle): {
+    n = byteLen(s)
+    m = byteLen(needle)
+    if m == 0: return 0
+    i = 0
+    while i + m <= n:
+        j = 0
+        while j < m and byteAt(s, i + j) == byteAt(needle, j):
+            j = j + 1
+        if j == m: return i
+        i = i + 1
+    return -1
+}
+
+func quotedValue(msg, prefix): {
+    if strStartsWith(msg, prefix) and strEndsWith(msg, "'"):
+        n = byteLen(msg)
+        p = byteLen(prefix)
+        if n > p:
+            return byteSubstr(msg, p, n - p - 1)
+    return NULL
+}
+
+func localizeMessage(msg): {
+    // Fixed messages.
+    if msg == "unterminated string literal": return "字符串字面量未结束"
+    if msg == "unknown escape sequence": return "未知转义序列"
+    if msg == "too many tokens": return "token 过多"
+    if msg == "expected function name": return "期望函数名"
+    if msg == "expected parameter name": return "期望参数名"
+    if msg == "expected parameter type": return "期望参数类型"
+    if msg == "expected return type": return "期望返回类型"
+    if msg == "else_if nesting is too deep": return "else_if 嵌套过深"
+    if msg == "expected loop variable": return "期望循环变量"
+    if msg == "expected 'in'": return "期望 'in'"
+    if msg == "a range needs to(...)": return "范围必须包含 to(...)"
+    if msg == "loop step cannot be zero": return "循环步长不能为 0"
+    if msg == "expected '..'": return "期望 '..'"
+    if msg == "expected each variable": return "期望 each 变量"
+    if msg == "expected 'in' after each variable": return "each 变量后期望 'in'"
+    if msg == "expected scope kind after 'scope'": return "'scope' 后期望作用域种类"
+    if msg == "scope lowlevel needs the Rust backend": return "scope lowlevel 需要 Rust 后端"
+    if msg == "statement nesting is too deep": return "语句嵌套过深"
+    if msg == "try/catch needs the Rust backend": return "try/catch 需要 Rust 后端"
+    if msg == "assignment target must be a variable": return "赋值目标必须是变量"
+    if msg == "compound assignment target must be a variable": return "复合赋值目标必须是变量"
+    if msg == "expression is too complex": return "表达式过于复杂"
+    if msg == "expression nesting is too deep": return "表达式嵌套过深"
+    if msg == "expected type name after type_to<": return "type_to< 后期望类型名"
+    if msg == "print requires a format argument": return "print 需要格式字符串参数"
+    if msg == "input requires a format argument": return "input 需要格式字符串参数"
+    if msg == "call_rust needs the Rust backend": return "call_rust 需要 Rust 后端"
+    if msg == "io streams need the Rust backend": return "io 流需要 Rust 后端"
+    if msg == "'+<path>' requires 'import sys'": return "'+<path>' 需要 'import sys'"
+    if msg == "break outside loop": return "循环外使用 break"
+    if msg == "continue outside loop": return "循环外使用 continue"
+    if msg == "control flow requires 'import control' at the top of the file": return "控制流需要在文件顶部执行 'import control'"
+    if msg == "import nesting is too deep": return "头文件导入嵌套过深"
+    if msg == "too many imported headers": return "导入的头文件过多"
+    if msg == "source file is too large": return "源文件过大"
+    if msg == "func main must take no parameters": return "func main 不能带参数"
+    if msg == "the entry point is top-level code; remove 'func main'": return "入口点是顶层代码；请移除 'func main'"
+    if msg == "missing func main() or top-level statements": return "缺少 func main() 或顶层语句"
+
+    // `expected '<token>', got '<token>'`
+    if strStartsWith(msg, "expected '"):
+        p = findBytes(msg, "', got '")
+        if p >= 0:
+            inner = byteSubstr(msg, 10, p - 10)
+            rest = byteSubstr(msg, p + 8, byteLen(msg) - (p + 8))
+            return "期望 '" + inner + "'，但得到 '" + rest
+
+    // Arity / argument type / return type diagnostics.
+    if strStartsWith(msg, "builtin '"):
+        p = findBytes(msg, "' expects ")
+        if p >= 0:
+            name = byteSubstr(msg, 9, p - 9)
+            after = p + 10
+            q = findBytes(byteSubstr(msg, after, byteLen(msg) - after), " argument(s), found ")
+            if q >= 0:
+                want = byteSubstr(msg, after, q)
+                foundStart = after + q + 20
+                return "内建 '" + name + "' 需要 " + want + " 个参数，实际传入 " + byteSubstr(msg, foundStart, byteLen(msg) - foundStart)
+    if strStartsWith(msg, "function '"):
+        p = findBytes(msg, "' expects ")
+        if p >= 0:
+            name = byteSubstr(msg, 10, p - 10)
+            after = p + 10
+            q = findBytes(byteSubstr(msg, after, byteLen(msg) - after), " argument(s), found ")
+            if q >= 0:
+                want = byteSubstr(msg, after, q)
+                foundStart = after + q + 20
+                return "函数 '" + name + "' 需要 " + want + " 个参数，实际传入 " + byteSubstr(msg, foundStart, byteLen(msg) - foundStart)
+    if strStartsWith(msg, "argument "):
+        p = findBytes(msg, " of '")
+        if p >= 0:
+            number = byteSubstr(msg, 9, p - 9)
+            rest = byteSubstr(msg, p + 5, byteLen(msg) - (p + 5))
+            q = findBytes(rest, "' expects ")
+            if q >= 0:
+                name = byteSubstr(rest, 0, q)
+                tail = byteSubstr(rest, q + 10, byteLen(rest) - (q + 10))
+                comma = findBytes(tail, ", found ")
+                if comma >= 0:
+                    expected = byteSubstr(tail, 0, comma)
+                    found = byteSubstr(tail, comma + 8, byteLen(tail) - (comma + 8))
+                    return "参数 " + number + "（属于 '" + name + "'）期望 " + expected + "，实际为 " + found
+    if strStartsWith(msg, "function returns "):
+        delimiter = ", but declared to return "
+        p = findBytes(msg, delimiter)
+        if p >= 0:
+            foundType = byteSubstr(msg, 17, p - 17)
+            declared = byteSubstr(msg, p + byteLen(delimiter), byteLen(msg) - (p + byteLen(delimiter)))
+            return "函数返回 " + foundType + "，但声明返回 " + declared
+
+    // Quoted-name diagnostics.
+    if strStartsWith(msg, "cannot redeclare variable '"):
+        prefix = "cannot redeclare variable '"
+        p = findBytes(msg, "' as const")
+        if p >= 0:
+            name = byteSubstr(msg, byteLen(prefix), p - byteLen(prefix))
+            return "无法将变量 '" + name + "' 重新声明为 const"
+    v = quotedValue(msg, "cannot assign to const variable '")
+    if v != NULL:
+        return "无法给 const 变量 '" + v + "' 赋值"
+    v = quotedValue(msg, "duplicate function '")
+    if v != NULL:
+        return "函数 '" + v + "' 重复定义"
+    v = quotedValue(msg, "header '")
+    if v != NULL:
+        return "头文件 '" + v + "' 需要 Rust 后端"
+    v = quotedValue(msg, "raw Rust header '")
+    if v != NULL:
+        return "原始 Rust 头文件 '" + v + "' 需要 Rust 后端"
+    v = quotedValue(msg, "cannot find header '")
+    if v != NULL:
+        return "找不到头文件 '" + v + "'"
+    v = quotedValue(msg, "cannot read header '")
+    if v != NULL:
+        return "无法读取头文件 '" + v + "'"
+    v = quotedValue(msg, "unknown variable '")
+    if v != NULL:
+        return "未知变量 '" + v + "'"
+    v = quotedValue(msg, "unknown function '")
+    if v != NULL:
+        return "未知函数 '" + v + "'"
+    v = quotedValue(msg, "unknown type '")
+    if v != NULL:
+        return "未知类型 '" + v + "'"
+    v = quotedValue(msg, "unknown range call '")
+    if v != NULL:
+        return "未知范围调用 '" + v + "'"
+    v = quotedValue(msg, "unknown scope kind '")
+    if v != NULL:
+        return "未知作用域种类 '" + v + "'"
+    v = quotedValue(msg, "unknown binary operator '")
+    if v != NULL:
+        return "未知二元运算符 '" + v + "'"
+    v = quotedValue(msg, "unknown type_to type '")
+    if v != NULL:
+        return "未知 type_to 类型 '" + v + "'"
+    if strStartsWith(msg, "expected expression, got '"):
+        return "期望表达式，但得到 '" + byteSubstr(msg, byteLen("expected expression, got '"), byteLen(msg) - byteLen("expected expression, got '"))
+    if strStartsWith(msg, "unexpected character code "):
+        return "意外字符代码 " + byteSubstr(msg, byteLen("unexpected character code "), byteLen(msg) - byteLen("unexpected character code "))
+    if strStartsWith(msg, "unknown expression kind "):
+        return "未知表达式种类 " + byteSubstr(msg, byteLen("unknown expression kind "), byteLen(msg) - byteLen("unknown expression kind "))
+    if strStartsWith(msg, "unknown statement kind "):
+        return "未知语句种类 " + byteSubstr(msg, byteLen("unknown statement kind "), byteLen(msg) - byteLen("unknown statement kind "))
+    return msg
+}
+
+func textPair(en, zh): {
+    if locale() == "zh-CN": return zh
+    return en
+}
+
 // 输出宿主同款诊断：error + file:line:col + 源码行 + 插入符。
 func failAt(file, src, line, col, msg): {
+    if locale() == "zh-CN":
+        msg = localizeMessage(msg)
     dcol = displayColumn(src, line, col)
     out = sbNew()
     sbAppend(out, "error: ")
@@ -257,6 +436,8 @@ func lex(src, file): {
     line = 1
     col = 0
     while i < n:
+        if listLen(kinds) >= 100000:
+            failAt(file, src, line, col, "too many tokens")
         c = byteAt(src, i)
         if c == 10:
             i = i + 1
@@ -374,9 +555,15 @@ func eTypeTo(t, e, loc): l4(10, t, e, loc)
 // ---------- 解析器辅助 ----------
 
 func newCtx(toks, file, src): {
-    listPush(toks, 0)
-    listPush(toks, file)
-    listPush(toks, src)
+    listPush(toks, 0)   // 4: token position
+    listPush(toks, file) // 5: file
+    listPush(toks, src)  // 6: source
+    listPush(toks, 0)   // 7: statement depth
+    listPush(toks, 0)   // 8: expression nesting
+    listPush(toks, 0)   // 9: unary nesting
+    listPush(toks, 0)   // 10: expression active
+    listPush(toks, 0)   // 11: expression nodes
+    listPush(toks, 0)   // 12: else_if depth
     return toks
 }
 
@@ -412,8 +599,18 @@ func expectOp(ctx, t): {
 
 func normalizeType(ctx, t): {
     if t == "" or t == "any": return ""
-    if t == "int" or t == "float" or t == "string" or t == "str" or t == "bool": return t
+    if t == "str": return "string"
+    if t == "int" or t == "float" or t == "string" or t == "bool": return t
     failCtx(ctx, "unknown type '" + t + "'")
+    return ""
+}
+
+func literalType(node): {
+    k = listGet(node, 0)
+    if k == 1: return "int"
+    if k == 9: return "float"
+    if k == 3: return "string"
+    if k == 4: return "bool"
     return ""
 }
 
@@ -508,6 +705,10 @@ func parseControlBlock(ctx, headerLine, headerCol): {
 }
 
 func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
+    tailDepth = listGet(ctx, 12)
+    if tailDepth >= 64:
+        failCtx(ctx, "else_if nesting is too deep")
+    listSet(ctx, 12, tailDepth + 1)
     elseStmts = listNew()
     if curKind(ctx) == 1 and curLine(ctx) > kwLine and curCol(ctx) == kwCol:
         if curText(ctx) == "else_if":
@@ -526,6 +727,7 @@ func parseIfTail(ctx, condExpr, thenStmts, kwLine, kwCol): {
                 advance(ctx)
                 expectOp(ctx, ":")
                 elseStmts = parseControlBlock(ctx, eLine, eCol)
+    listSet(ctx, 12, tailDepth)
     return l5(4, condExpr, thenStmts, elseStmts, ctxLocAt(ctx, kwLine, kwCol))
 }
 
@@ -547,6 +749,29 @@ func parseWhile(ctx): {
     expectOp(ctx, ":")
     body = parseControlBlock(ctx, kwLine, kwCol)
     return l4(5, condExpr, body, ctxLocAt(ctx, kwLine, kwCol))
+}
+
+func isZeroNumberText(t): {
+    if t == "": return false
+    n = byteLen(t)
+    i = 0
+    hasDigit = 0
+    while i < n:
+        b = byteAt(t, i)
+        if b == 48:
+            hasDigit = 1
+        else:
+            if b != 46:
+                return false
+        i = i + 1
+    return hasDigit == 1
+}
+
+func isZeroLiteral(expr): {
+    k = listGet(expr, 0)
+    if k == 1 or k == 9:
+        return isZeroNumberText(listGet(expr, 1))
+    return false
 }
 
 func parseFor(ctx): {
@@ -592,6 +817,8 @@ func parseFor(ctx): {
                 more = 0
         if hasTo == 0:
             failLoc(kwLoc, "a range needs to(...)")
+        if isZeroLiteral(stepExpr):
+            failLoc(nodeLoc(stepExpr), "loop step cannot be zero")
         expectOp(ctx, ":")
         fbody = parseControlBlock(ctx, kwLine, kwCol)
         return l8(6, varName, fromExpr, toExpr, 0, stepExpr, fbody, kwLoc)
@@ -691,6 +918,16 @@ func parseReturn(ctx): {
 }
 
 func parseStmt(ctx): {
+    depth = listGet(ctx, 7)
+    if depth >= 32:
+        failCtx(ctx, "statement nesting is too deep")
+    listSet(ctx, 7, depth + 1)
+    result = parseStmtInner(ctx)
+    listSet(ctx, 7, depth)
+    return result
+}
+
+func parseStmtInner(ctx): {
     stmtLoc = ctxLoc(ctx)
     if curKind(ctx) == 1:
         word = curText(ctx)
@@ -730,12 +967,35 @@ func parseStmt(ctx): {
         opName = "+"
         if opRaw == "-=": opName = "-"
         if opRaw == "*=": opName = "*"
+        bumpExprNode(ctx)
         return l5(1, listGet(left, 1), eBin(opName, left, rhs, stmtLoc), 0, stmtLoc)
     return l3(2, left, nodeLoc(left))
 }
 
 // 表达式优先级：or < and < ==/!= < 比较 < +- < */% < 一元 < 后缀/主表达式
-func parseExpr(ctx): parseOr(ctx)
+func bumpExprNode(ctx): {
+    n = listGet(ctx, 11) + 1
+    if n > 128:
+        failCtx(ctx, "expression is too complex")
+    listSet(ctx, 11, n)
+}
+
+func parseExpr(ctx): {
+    depth = listGet(ctx, 8)
+    if depth >= 24:
+        failCtx(ctx, "expression nesting is too deep")
+    outer = listGet(ctx, 10) == 0
+    if outer:
+        listSet(ctx, 10, 1)
+        listSet(ctx, 11, 0)
+    listSet(ctx, 8, depth + 1)
+    result = parseOr(ctx)
+    listSet(ctx, 8, depth)
+    if outer:
+        listSet(ctx, 10, 0)
+        listSet(ctx, 11, 0)
+    return result
+}
 
 func parseOr(ctx): {
     left = parseAnd(ctx)
@@ -745,6 +1005,7 @@ func parseOr(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseAnd(ctx)
+            bumpExprNode(ctx)
             left = eBin("or", left, right, opLoc)
         else:
             looping = false
@@ -759,6 +1020,7 @@ func parseAnd(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseEquality(ctx)
+            bumpExprNode(ctx)
             left = eBin("and", left, right, opLoc)
         else:
             looping = false
@@ -774,6 +1036,7 @@ func parseEquality(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseComparison(ctx)
+            bumpExprNode(ctx)
             left = eBin(op, left, right, opLoc)
         else:
             looping = false
@@ -789,6 +1052,7 @@ func parseComparison(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseAdd(ctx)
+            bumpExprNode(ctx)
             left = eBin(op, left, right, opLoc)
         else:
             looping = false
@@ -804,6 +1068,7 @@ func parseAdd(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseMul(ctx)
+            bumpExprNode(ctx)
             left = eBin(op, left, right, opLoc)
         else:
             looping = false
@@ -819,6 +1084,7 @@ func parseMul(ctx): {
             opLoc = ctxLoc(ctx)
             advance(ctx)
             right = parseUnary(ctx)
+            bumpExprNode(ctx)
             left = eBin(op, left, right, opLoc)
         else:
             looping = false
@@ -826,16 +1092,28 @@ func parseMul(ctx): {
 }
 
 func parseUnary(ctx): {
+    depth = listGet(ctx, 9)
+    if depth >= 24:
+        failCtx(ctx, "expression nesting is too deep")
+    listSet(ctx, 9, depth + 1)
+    result = parseUnaryInner(ctx)
+    listSet(ctx, 9, depth)
+    return result
+}
+
+func parseUnaryInner(ctx): {
     if isOp(ctx, "-") or isOp(ctx, "!"):
         op = curText(ctx)
         opLoc = ctxLoc(ctx)
         advance(ctx)
         operand = parseUnary(ctx)
+        bumpExprNode(ctx)
         return eUn(op, operand, opLoc)
     return parsePrimary(ctx)
 }
 
 func parsePrimary(ctx): {
+    bumpExprNode(ctx)
     k = curKind(ctx)
     tokLoc = ctxLoc(ctx)
     if k == 2:
@@ -902,6 +1180,8 @@ func parsePrimary(ctx): {
 //   12 当前函数返回类型（"" 表示动态）
 //   13/14 已定义函数名 / 参数个数（程序级）
 //   15 当前函数中的 const 变量名列表
+//   16 本次编译的导入名列表（程序级）
+//   17/18 已定义函数的参数类型 / 返回类型（程序级）
 
 func newEmitter(): {
     st = listNew()
@@ -918,6 +1198,9 @@ func newEmitter(): {
     listPush(st, 0)
     listPush(st, 0)
     listPush(st, "")
+    listPush(st, listNew())
+    listPush(st, listNew())
+    listPush(st, listNew())
     listPush(st, listNew())
     listPush(st, listNew())
     listPush(st, listNew())
@@ -1036,6 +1319,36 @@ func eEscapeBytes(s): {
     return sbFinish(out)
 }
 
+func llvmSymbol(name): {
+    base = "zv_" + name
+    n = byteLen(base)
+    simple = 1
+    i = 0
+    while i < n:
+        b = byteAt(base, i)
+        isSimple = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+        if !isSimple:
+            simple = 0
+        i = i + 1
+    if simple == 1:
+        return "@" + base
+    out = sbNew()
+    sbAppend(out, "@\"")
+    i = 0
+    while i < n:
+        b = byteAt(base, i)
+        isSimple = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+        if isSimple:
+            sbAppend(out, chr(b))
+        else:
+            sbAppend(out, "\\")
+            sbAppend(out, eHexDigit(b / 16))
+            sbAppend(out, eHexDigit(b % 16))
+        i = i + 1
+    sbAppend(out, "\"")
+    return sbFinish(out)
+}
+
 func eStrGlobal(st, text): {
     n = listGet(st, 4)
     listSet(st, 4, n + 1)
@@ -1055,6 +1368,7 @@ func eStrGlobal(st, text): {
 func bootInfo(name): {
     if name == "argCount": return l2("zero_boot_argc", 0)
     if name == "argAt": return l2("zero_boot_arg", 1)
+    if name == "locale": return l2("zero_boot_locale", 0)
     if name == "readFile": return l2("zero_boot_read_file", 1)
     if name == "writeFile": return l2("zero_boot_write_file", 2)
     if name == "exitProcess": return l2("zero_boot_exit", 1)
@@ -1220,17 +1534,51 @@ func eInputCall(st, args, loc): {
     return res
 }
 
+func isMathLow(name): {
+    if name == "zadd" or name == "zsub" or name == "zmul" or name == "zdiv" or name == "zrem": return true
+    if name == "zneg" or name == "zsqrt" or name == "zfloor" or name == "zceil" or name == "zround": return true
+    if name == "zabs" or name == "zsign" or name == "zmax" or name == "zmin" or name == "zclamp": return true
+    if name == "zpow" or name == "zfactorial" or name == "zgcd" or name == "zlcm": return true
+    if name == "zis_even" or name == "zis_odd" or name == "zdigit_sum": return true
+    return false
+}
+
+func isStringsLow(name): {
+    if name == "zlen" or name == "zupper" or name == "zlower" or name == "ztrim": return true
+    if name == "zcontains" or name == "zstartswith" or name == "zendswith" or name == "zis_empty": return true
+    if name == "zchar_at" or name == "zsubstr" or name == "zreplace" or name == "zrepeat": return true
+    if name == "zreverse" or name == "zindex_of" or name == "zcount": return true
+    return false
+}
+
+func isSysLow(name): {
+    if name == "zpath_join" or name == "zformat_path" or name == "zuser_path" or name == "ztaskkill": return true
+    return false
+}
+
+func builtinAllowed(imports, name): {
+    if name == "call_sys": return true
+    if name == "input_s": return listHas(imports, "io")
+    if name == "inputS": return listHas(imports, "boot")
+    if isMathLow(name): return listHas(imports, "math") or listHas(imports, "lowlevel_math")
+    if isStringsLow(name): return listHas(imports, "strings") or listHas(imports, "lowlevel_strings")
+    if isSysLow(name): return listHas(imports, "sys") or listHas(imports, "lowlevel_sys")
+    if name == "zsleep": return listHas(imports, "sleep") or listHas(imports, "lowlevel_sleep")
+    return listHas(imports, "boot")
+}
+
 func eGenCall(st, name, args, loc): {
-    if name == "print":
+    imports = listGet(st, 16)
+    if name == "print" and listHas(imports, "io"):
         return ePrintCall(st, args, loc)
-    if name == "input":
+    if name == "input" and listHas(imports, "io"):
         return eInputCall(st, args, loc)
     if name == "call_rust":
         failLoc(loc, "call_rust needs the Rust backend")
-    if name == "set_stream" or name == "streaming" or name == "stop_streaming":
+    if (name == "set_stream" or name == "streaming" or name == "stop_streaming") and listHas(imports, "io"):
         failLoc(loc, "io streams need the Rust backend")
     info = bootInfo(name)
-    if listLen(info) > 0:
+    if listLen(info) > 0 and builtinAllowed(imports, name):
         sym = listGet(info, 0)
         want = listGet(info, 1)
         if listLen(args) != want:
@@ -1250,13 +1598,22 @@ func eGenCall(st, name, args, loc): {
         failLoc(loc, "unknown function '" + name + "'")
     if listLen(args) != listGet(farities, fidx):
         failLoc(loc, "function '" + name + "' expects " + listGet(farities, fidx) + " argument(s), found " + listLen(args))
+    ptypes = listGet(listGet(st, 17), fidx)
+    j = 0
+    while j < listLen(args):
+        declared = listGet(ptypes, j)
+        argNode = listGet(args, j)
+        foundType = literalType(argNode)
+        if declared != "" and foundType != "" and declared != foundType:
+            failLoc(nodeLoc(argNode), "argument " + (j + 1) + " of '" + name + "' expects " + declared + ", found " + foundType)
+        j = j + 1
     vals = listNew()
     i = 0
     while i < listLen(args):
         listPush(vals, eExpr(st, listGet(args, i)))
         i = i + 1
     t = eTmp(st)
-    eEmit(st, t + " = call ptr @zv_" + name + "(" + joinPtrArgs(vals) + ")")
+    eEmit(st, t + " = call ptr " + llvmSymbol(name) + "(" + joinPtrArgs(vals) + ")")
     return t
 }
 
@@ -1329,6 +1686,8 @@ func eExpr(st, node): {
         rhs = listGet(node, 3)
         if op == "and": return eLogic(st, lhs, rhs, 1)
         if op == "or": return eLogic(st, lhs, rhs, 0)
+        if op == "+<path>" and !listHas(listGet(st, 16), "sys"):
+            failLoc(loc, "'+<path>' requires 'import sys'")
         lv = eExpr(st, lhs)
         rv = eExpr(st, rhs)
         sym = opSymbol(op)
@@ -1480,10 +1839,7 @@ func eFor(st, node): {
     stv = eExpr(st, stepN)
     sti = eTmp(st)
     eEmit(st, sti + " = call i64 @zero_as_int_or(ptr " + stv + ", i64 1)")
-    if inclusive == 1:
-        adj = eTmp(st)
-        eEmit(st, adj + " = add i64 " + ei + ", 1")
-        ei = adj
+    eEmit(st, "call void @zero_check_step(i64 " + sti + ")")
     li = eAlloca(st, "i64")
     eEmit(st, "store i64 " + si + ", ptr " + li)
     vmark = listLen(listGet(st, 7))
@@ -1500,14 +1856,19 @@ func eFor(st, node): {
     eEmit(st, cur + " = load i64, ptr " + li)
     ge0 = eTmp(st)
     eEmit(st, ge0 + " = icmp sgt i64 " + sti + ", -1")
+    posCmp = "slt"
+    negCmp = "sgt"
+    if inclusive == 1:
+        posCmp = "sle"
+        negCmp = "sge"
     lt = eTmp(st)
-    eEmit(st, lt + " = icmp slt i64 " + cur + ", " + ei)
+    eEmit(st, lt + " = icmp " + posCmp + " i64 " + cur + ", " + ei)
     p1 = eTmp(st)
     eEmit(st, p1 + " = and i1 " + ge0 + ", " + lt)
     neg = eTmp(st)
     eEmit(st, neg + " = icmp slt i64 " + sti + ", 0")
     gt = eTmp(st)
-    eEmit(st, gt + " = icmp sgt i64 " + cur + ", " + ei)
+    eEmit(st, gt + " = icmp " + negCmp + " i64 " + cur + ", " + ei)
     p2 = eTmp(st)
     eEmit(st, p2 + " = and i1 " + neg + ", " + gt)
     cmp = eTmp(st)
@@ -1528,10 +1889,14 @@ func eFor(st, node): {
     eBlock(st, incL)
     cur2 = eTmp(st)
     eEmit(st, cur2 + " = load i64, ptr " + li)
+    pair = eTmp(st)
+    eEmit(st, pair + " = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 " + cur2 + ", i64 " + sti + ")")
     nxt = eTmp(st)
-    eEmit(st, nxt + " = add i64 " + cur2 + ", " + sti)
+    eEmit(st, nxt + " = extractvalue { i64, i1 } " + pair + ", 0")
+    ov = eTmp(st)
+    eEmit(st, ov + " = extractvalue { i64, i1 } " + pair + ", 1")
     eEmit(st, "store i64 " + nxt + ", ptr " + li)
-    eEmit(st, "br label %" + condL)
+    eEmit(st, "br i1 " + ov + ", label %" + endL + ", label %" + condL)
     listSet(st, 10, 1)
     eBlock(st, endL)
 }
@@ -1669,6 +2034,8 @@ func eSwitch(st, node): {
 func eStmt(st, node): {
     kind = listGet(node, 0)
     loc = nodeLoc(node)
+    if (kind == 4 or kind == 5 or kind == 6 or kind == 9 or kind == 10) and !listHas(listGet(st, 16), "control"):
+        failLoc(loc, "control flow requires 'import control' at the top of the file")
     if kind == 1:
         varName = listGet(node, 1)
         v = eExpr(st, listGet(node, 2))
@@ -1690,7 +2057,13 @@ func eStmt(st, node): {
         eExpr(st, listGet(node, 1))
         return NULL
     if kind == 3:
-        v = eExpr(st, listGet(node, 1))
+        valNode = listGet(node, 1)
+        if listGet(st, 11) == 0:
+            rt = listGet(st, 12)
+            lt = literalType(valNode)
+            if rt != "" and lt != "" and rt != lt:
+                failLoc(loc, "function returns " + lt + ", but declared to return " + rt)
+        v = eExpr(st, valNode)
         if listGet(st, 11) == 1:
             eEmit(st, "ret i32 0")
         else:
@@ -1782,7 +2155,7 @@ func eFunction(st, fnode): {
         eEmit(st, "ret ptr " + nilv)
         listSet(st, 10, 1)
     out = listGet(st, 0)
-    sbAppend(out, "define ptr @zv_" + fname + "(" + sbFinish(pdecl) + ") {\n")
+    sbAppend(out, "define ptr " + llvmSymbol(fname) + "(" + sbFinish(pdecl) + ") {\n")
     sbAppend(out, "entry:\n")
     sbAppend(out, sbFinish(listGet(st, 5)))
     sbAppend(out, sbFinish(listGet(st, 6)))
@@ -1810,6 +2183,7 @@ func ePrelude(out): {
     sbAppend(out, "declare i32 @zero_tag(ptr)\n")
     sbAppend(out, "declare i64 @zero_as_int(ptr)\n")
     sbAppend(out, "declare i64 @zero_as_int_or(ptr, i64)\n")
+    sbAppend(out, "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n")
     sbAppend(out, "declare ptr @zero_add(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_sub(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_mul(ptr, ptr)\n")
@@ -1828,6 +2202,7 @@ func ePrelude(out): {
     sbAppend(out, "declare ptr @zero_to_str(ptr)\n")
     sbAppend(out, "declare ptr @zero_to_bool(ptr)\n")
     sbAppend(out, "declare void @zero_check_type(ptr, i32)\n")
+    sbAppend(out, "declare void @zero_check_step(i64)\n")
     sbAppend(out, "declare void @zero_print_dyn(ptr, ptr, i64)\n")
     sbAppend(out, "declare ptr @zero_input_s()\n")
     sbAppend(out, "declare ptr @zero_input_dyn(ptr, ptr, i64)\n")
@@ -1837,6 +2212,7 @@ func ePrelude(out): {
     sbAppend(out, "declare void @zero_set_args(i32, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_argc()\n")
     sbAppend(out, "declare ptr @zero_boot_arg(ptr)\n")
+    sbAppend(out, "declare ptr @zero_boot_locale()\n")
     sbAppend(out, "declare ptr @zero_boot_read_file(ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_write_file(ptr, ptr)\n")
     sbAppend(out, "declare ptr @zero_boot_exit(ptr)\n")
@@ -1985,13 +2361,73 @@ func findStdDir(inputDir): {
     return "std"
 }
 
-func loadImports(baseDir, imports, funcs, loaded, stdBase): {
+func isPathSep(b): b == 47 or b == 92
+func isAsciiAlpha(b): (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+func normalizePath(path): {
+    n = byteLen(path)
+    if n == 0: return ""
+    i = 0
+    prefix = ""
+    if n >= 2 and isAsciiAlpha(byteAt(path, 0)) and byteAt(path, 1) == 58:
+        prefix = byteSubstr(path, 0, 2)
+        i = 2
+    sepCount = 0
+    j = i
+    while j < n and isPathSep(byteAt(path, j)):
+        sepCount = sepCount + 1
+        j = j + 1
+    absolute = sepCount > 0
+    if absolute:
+        if prefix != "":
+            prefix = prefix + "/"
+        else:
+            if sepCount >= 2:
+                prefix = "//"
+            else:
+                prefix = "/"
+    i = j
+    parts = listNew()
+    while i < n:
+        while i < n and isPathSep(byteAt(path, i)):
+            i = i + 1
+        if i < n:
+            start = i
+            while i < n and !isPathSep(byteAt(path, i)):
+                i = i + 1
+            seg = byteSubstr(path, start, i - start)
+            if seg != ".":
+                if seg == "..":
+                    if listLen(parts) > 0 and listGet(parts, listLen(parts) - 1) != "..":
+                        listPop(parts)
+                    else:
+                        if !absolute:
+                            listPush(parts, "..")
+                else:
+                    listPush(parts, seg)
+    out = prefix
+    k = 0
+    while k < listLen(parts):
+        if out != "" and !strEndsWith(out, "/"):
+            out = out + "/"
+        out = out + listGet(parts, k)
+        k = k + 1
+    if out == "":
+        return "."
+    return out
+}
+
+func loadImports(baseDir, imports, funcs, loaded, stdBase, allImports, depth): {
     i = 0
     while i < listLen(imports):
         inode = listGet(imports, i)
         name = listGet(inode, 0)
         iloc = makeLoc(listGet(inode, 1), listGet(inode, 2), listGet(inode, 3), listGet(inode, 4))
         i = i + 1
+        if depth >= 32:
+            failLoc(iloc, "import nesting is too deep")
+        if !listHas(allImports, name):
+            listPush(allImports, name)
         if !headerIgnored(name):
             if headerRustOnly(name):
                 failLoc(iloc, "header '" + name + "' needs the Rust backend")
@@ -2015,13 +2451,18 @@ func loadImports(baseDir, imports, funcs, loaded, stdBase): {
                                 alt2 = name + ".zero"
                                 if fileExists(alt2):
                                     path = alt2
+                    path = normalizePath(path)
                     if !fileExists(path):
                         failLoc(iloc, "cannot find header '" + name + "'")
                     if !listHas(loaded, path):
+                        if listLen(loaded) >= 128:
+                            failLoc(iloc, "too many imported headers")
                         listPush(loaded, path)
                         hsrc = readFile(path)
                         if hsrc == NULL:
                             failLoc(iloc, "cannot read header '" + path + "'")
+                        if byteLen(hsrc) > 4194304:
+                            failLoc(iloc, "source file is too large")
                         hctx = newCtx(lex(hsrc, path), path, hsrc)
                         hprog = parseProgram(hctx)
                         himports = listGet(hprog, 0)
@@ -2032,7 +2473,7 @@ func loadImports(baseDir, imports, funcs, loaded, stdBase): {
                             if listGet(hf, 0) != "main":
                                 listPush(funcs, hf)
                             j = j + 1
-                        loadImports(dirName(path), himports, funcs, loaded, stdBase)
+                        loadImports(dirName(path), himports, funcs, loaded, stdBase, allImports, depth + 1)
 }
 
 func compileProgram(prog, inputPath, inputSrc): {
@@ -2061,15 +2502,26 @@ func compileProgram(prog, inputPath, inputSrc): {
         listPush(allFuncs, listGet(funcs, i))
         i = i + 1
     loaded = listNew()
-    loadImports(inDir, imports, allFuncs, loaded, findStdDir(inDir))
+    allImports = listNew()
+    loadImports(inDir, imports, allFuncs, loaded, findStdDir(inDir), allImports, 0)
     st = newEmitter()
+    listSet(st, 16, allImports)
     fnames = listGet(st, 13)
     farities = listGet(st, 14)
+    fptypes = listGet(st, 17)
+    frettypes = listGet(st, 18)
+    seenFns = listNew()
     i = 0
     while i < listLen(allFuncs):
         fnode = listGet(allFuncs, i)
-        listPush(fnames, listGet(fnode, 0))
+        fname = listGet(fnode, 0)
+        if listHas(seenFns, fname):
+            failLoc(nodeLoc(fnode), "duplicate function '" + fname + "'")
+        listPush(seenFns, fname)
+        listPush(fnames, fname)
         listPush(farities, listLen(listGet(fnode, 1)))
+        listPush(fptypes, listGet(fnode, 2))
+        listPush(frettypes, listGet(fnode, 3))
         i = i + 1
     i = 0
     while i < listLen(allFuncs):
@@ -2092,21 +2544,23 @@ func compileProgram(prog, inputPath, inputSrc): {
 
 func main(): {
     if argCount() < 2:
-        eprint("usage: zero-boot <input.zero> <output.ll>\n")
+        eprint(textPair("usage: zero-boot <input.zero> <output.ll>\n", "用法: zero-boot <input.zero> <output.ll>\n"))
         exitProcess(1)
     inPath = argAt(0)
     outPath = argAt(1)
     src = readFile(inPath)
     if src == NULL:
-        eprint("error: cannot read " + inPath + "\n")
+        eprint(textPair("error: cannot read ", "错误: 无法读取 ") + inPath + "\n")
         exitProcess(1)
+    if byteLen(src) > 4194304:
+        failAt(inPath, src, 1, 0, "source file is too large")
     tokens = lex(src, inPath)
     ctx = newCtx(tokens, inPath, src)
     prog = parseProgram(ctx)
     ir = compileProgram(prog, inPath, src)
     ok = writeFile(outPath, ir)
     if ok != true:
-        eprint("error: cannot write " + outPath + "\n")
+        eprint(textPair("error: cannot write ", "错误: 无法写入 ") + outPath + "\n")
         exitProcess(1)
     return NULL
 }

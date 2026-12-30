@@ -219,5 +219,102 @@ fn bootstrap_compiler_reaches_fixpoint() {
         "expected parser source snippet and caret, got: {parse_stderr}"
     );
 
+    // Semantic parity regressions: imports, duplicates, literal types, step zero.
+    let invalid = [
+        ("no_io.zero", "print(\"x\\n\")\n", "unknown function"),
+        (
+            "no_boot.zero",
+            "x = fileExists(\"nope\")\n",
+            "unknown function",
+        ),
+        (
+            "no_control.zero",
+            "import io\nif true:\n    print(\"x\\n\")\n",
+            "control flow requires",
+        ),
+        (
+            "duplicate.zero",
+            "func f(): 1\nfunc f(): 2\nx = 1\n",
+            "duplicate function",
+        ),
+        (
+            "typed_arg.zero",
+            "func f(x<int>) -> int: x\nf(\"bad\")\n",
+            "expects int",
+        ),
+        (
+            "typed_ret.zero",
+            "func f() -> int: \"bad\"\nx = 1\n",
+            "declared to return int",
+        ),
+        (
+            "step_zero.zero",
+            "import control\nfor i in from(0).to(3).step(0):\n    x = 1\n",
+            "loop step cannot be zero",
+        ),
+    ];
+    for (name, src, expected) in invalid {
+        let path = dir.join(name);
+        std::fs::write(&path, src).unwrap();
+        let out = Command::new(&stage2)
+            .env("ZERO_STD", root.join("std"))
+            .arg(&path)
+            .arg(dir.join(format!("{name}.ll")))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{name} must fail, got: {stderr}");
+        assert!(
+            stderr.contains(expected),
+            "{name}: expected '{expected}', got: {stderr}"
+        );
+    }
+
+    // Self-hosted diagnostics follow ZERO_LANG too.
+    let zh = Command::new(&stage2)
+        .env("ZERO_STD", root.join("std"))
+        .env("ZERO_LANG", "zh-CN")
+        .arg(&bad_src)
+        .arg(dir.join("bad_const_zh.ll"))
+        .output()
+        .unwrap();
+    assert!(!zh.status.success());
+    let zh_stderr = String::from_utf8_lossy(&zh.stderr);
+    assert!(
+        zh_stderr.contains("无法给 const 变量 'x' 赋值"),
+        "expected localized selfhost diagnostic, got: {zh_stderr}"
+    );
+
+    // Unicode function identifiers and ./ header aliases match the host compiler.
+    let unicode_src = dir.join("unicode.zero");
+    std::fs::write(
+        &unicode_src,
+        "import io\nfunc 函数(): 1\nprint(\"{}\\n\", 函数())\n",
+    )
+    .unwrap();
+    let unicode_ll = dir.join("unicode.ll");
+    run_compiler(&stage2, &unicode_src, &unicode_ll, &root.join("std"));
+    let unicode_exe = dir.join(format!("unicode{suffix}"));
+    compile_ir(&unicode_ll, &runtime, &unicode_exe);
+    let out = Command::new(&unicode_exe).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+
+    std::fs::write(dir.join("alias_b.zh"), "func triple(x): x * 3\n").unwrap();
+    std::fs::write(dir.join("alias_a.zh"), "import alias_b\n").unwrap();
+    let alias_src = dir.join("alias_main.zero");
+    std::fs::write(
+        &alias_src,
+        "import io\nimport control\nimport alias_a\nimport \"./alias_b.zh\"\nprint(\"{}\\n\", triple(7))\n",
+    )
+    .unwrap();
+    let alias_ll = dir.join("alias_main.ll");
+    run_compiler(&stage2, &alias_src, &alias_ll, &root.join("std"));
+    let alias_exe = dir.join(format!("alias_main{suffix}"));
+    compile_ir(&alias_ll, &runtime, &alias_exe);
+    let out = Command::new(&alias_exe).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "21");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

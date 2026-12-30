@@ -249,6 +249,15 @@ pub enum ZValType {
     Bool,
 }
 
+/// Verify a loop step at runtime; step zero is rejected before looping.
+pub fn __zero_check_step(step: i64) -> i64 {
+    if step == 0 {
+        eprintln!("__ZERO_STEP_ERROR_TEMPLATE__");
+        std::process::exit(1);
+    }
+    step
+}
+
 /// Verify a value against a declared type; on mismatch print an error and
 /// exit. Returns the value unchanged when it matches.
 pub fn __zero_check_type(v: &ZVal, ty: ZValType) -> ZVal {
@@ -261,7 +270,10 @@ pub fn __zero_check_type(v: &ZVal, ty: ZValType) -> ZVal {
     if ok {
         v.clone()
     } else {
-        eprintln!("type error: expected {ty:?}, got {:?}", v);
+        let __zero_msg = "__ZERO_TYPE_ERROR_TEMPLATE__"
+            .replace("{ty}", &format!("{:?}", ty))
+            .replace("{v}", &format!("{:?}", v));
+        eprintln!("{}", __zero_msg);
         std::process::exit(1);
     }
 }

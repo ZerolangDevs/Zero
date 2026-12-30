@@ -64,13 +64,19 @@ directly by the emitter for the Zero `.zh` standard headers.
   `type_to<int|float|string|bool>(x)`; the `+<path>` path-join operator.
 - **I/O & std headers**: `print`, `input`, `input_s`; `import math` / `strings` / `sys` / `sleep`
   load the real `std/*.zh` headers; relative `.zh` headers are loaded recursively.
-- **Errors caught by the self-hosted compiler**: unknown variable, unknown function or wrong
-  arity, `const` reassignment, unknown type, missing headers/entry, runtime type mismatches
-  (through `zero_check_type`). Compile-time diagnostics use the same
-  `file:line:column` + source line + caret layout as the Rust-hosted compiler.
+- **Errors caught by the self-hosted compiler**: import gates (`io`, `boot`, `control`, `sys`),
+  duplicate functions, static literal argument/return types, unknown variable/function or wrong
+  arity, `const` reassignment, `step(0)`, unknown type, missing headers/entry, path-normalized
+  include deduplication, and runtime type mismatches (through `zero_check_type`). Compile-time
+  diagnostics use the same `file:line:column` + source line + caret layout as the Rust-hosted
+  compiler and follow the same locale by default (the `locale()` boot builtin reads the resolved
+  locale; `ZERO_LANG` works for manual clang builds).
 - **Not supported by design in LLVM IR** (report "needs the Rust backend"): `try` / `catch`,
   `io` streams (`set_stream` / `streaming` / `stop_streaming`), `call_rust` / `scope lowlevel`,
   and `win` / `network` / `server`.
+- **Stability limits**: 4 MiB source, 100,000 tokens, 24 nested expressions / 128 nodes, 32
+  nested statements, 64 `else_if` branches, and 32 nested / 128 total imports. Limit violations
+  produce ordinary diagnostics rather than crashing the compiler.
 - **Still pending for a drop-in replacement**: built-in driver (invoke `clang` / `rustc` /
   `cargo`, `-o1..-o3`, `--target`, `-llvm`, `-rust`, `-wasm`), structured `errors = [...]` /
   `-errors` / `fmt`, Rust-backend code generation for the Rust-only constructs above, and the

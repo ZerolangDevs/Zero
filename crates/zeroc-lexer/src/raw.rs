@@ -68,11 +68,12 @@ fn skip_raw_string(src: &str, mut pos: usize) -> Result<usize, CompileError> {
 /// after the closing brace. Braces inside strings, char literals, raw
 /// strings and comments are ignored, so arbitrary Rust code can appear.
 pub fn scan_raw_block(src: &str, start: usize) -> Result<(String, usize), CompileError> {
-    if !src[start..].starts_with('{') {
+    if start > src.len() || !src.get(start..).is_some_and(|s| s.starts_with('{')) {
+        let end = start.saturating_add(1).min(src.len());
         return Err(CompileError::at(
             "internal error: raw block does not start with '{'",
             "<source>",
-            Span::new(start, start + 1),
+            Span::new(start.min(src.len()), end),
         ));
     }
     let mut i = start + 1;

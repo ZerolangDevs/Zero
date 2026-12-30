@@ -68,7 +68,8 @@ pub fn run_fmt(input: &Path, output: Option<&Path>) -> ExitCode {
     let src = match std::fs::read_to_string(input) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot read '{}': {e}", input.display());
+            let msg = zeroc_i18n::tr!("cannot read '{}': {}", path = input.display(), error = e);
+            eprintln!("{}", zeroc_i18n::tr!("error: {}", msg = msg));
             return ExitCode::FAILURE;
         }
     };
@@ -82,10 +83,14 @@ pub fn run_fmt(input: &Path, output: Option<&Path>) -> ExitCode {
     match output {
         Some(out) => {
             if let Err(e) = std::fs::write(out, formatted) {
-                eprintln!("error: cannot write '{}': {e}", out.display());
+                let msg = zeroc_i18n::tr!("cannot write '{}': {}", path = out.display(), error = e);
+                eprintln!("{}", zeroc_i18n::tr!("error: {}", msg = msg));
                 return ExitCode::FAILURE;
             }
-            println!("✓ formatted {}", out.display());
+            println!(
+                "{}",
+                zeroc_i18n::tr!("✓ formatted {}", path = out.display())
+            );
         }
         None => {
             print!("{formatted}");

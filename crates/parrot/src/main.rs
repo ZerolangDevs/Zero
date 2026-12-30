@@ -5,38 +5,104 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use zeroc_i18n as i18n;
+use zeroc_i18n::tr;
 
 const USAGE: &str = "\
-parrot — 为主人的猫效劳的玄凤鹦鹉（Zero 第三方库包管理器）啾～
+parrot — a cockatiel serving the cat's owner (Zero third-party package manager)
 
-用法:
+Usage:
     parrot <command> [args...]
 
-命令:
-    install <source> [name]   安装一个库（git URL，或本地文件/目录）
-    uninstall <name>          移除已安装的库
-    list                      列出已安装的库
-    update [name]             更新已安装的库（git pull）
-    help                      显示本帮助
+Commands:
+    install <source> [name]   Install a library (git URL, or local file/dir)
+    uninstall <name>          Remove an installed library
+    list                      List installed libraries
+    update [name]             Update installed libraries (git pull)
+    help                      Show this help
 
-库存放在 `third_party/`，从当前目录向上查找，
-或用 ZERO_THIRD_PARTY 环境变量显式指定。
+Options:
+    --lang <locale>           Override language for this run: en, zh-CN, or system
+    --set-lang <locale>       Persist language setting: en, zh-CN, or system
+
+Libraries live in `third_party/`, searched upward from the current directory,
+or use ZERO_THIRD_PARTY to specify it explicitly.
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() == 1 || matches!(args[1].as_str(), "-h" | "--help" | "help") {
-        print!("{USAGE}");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let action = match i18n::take_cli_language(&mut args) {
+        Ok(action) => action,
+        Err(err) => {
+            let _ = i18n::init(None);
+            let msg = match err {
+                i18n::CliLanguageError::MissingValue(flag) => {
+                    tr!("option '{}' requires a value", flag = flag)
+                }
+                i18n::CliLanguageError::BothFlags => {
+                    tr!("--lang and --set-lang cannot be used together")
+                }
+            };
+            eprintln!("{}", tr!("error: {}", msg = msg));
+            return ExitCode::FAILURE;
+        }
+    };
+    let explicit = match &action {
+        i18n::CliLanguage::Override(v) | i18n::CliLanguage::Set(v) => Some(v.as_str()),
+        i18n::CliLanguage::None => None,
+    };
+    if i18n::init(explicit).is_err() {
+        let _ = i18n::init(None);
+        let msg = tr!(
+            "unsupported language '{}' (supported: en, zh-CN, system)",
+            value = explicit.unwrap_or("")
+        );
+        eprintln!("{}", tr!("error: {}", msg = msg));
+        return ExitCode::FAILURE;
+    }
+    if let i18n::CliLanguage::Set(value) = action {
+        let canonical = match i18n::parse_language_setting(&value) {
+            Some(i18n::LanguageSetting::System) => "system",
+            Some(i18n::LanguageSetting::Locale(locale)) => locale.tag(),
+            None => value.as_str(),
+        };
+        return match i18n::save_language_setting(canonical) {
+            Ok(path) => {
+                println!("{}", tr!("language set to {}", language = canonical));
+                println!(
+                    "{}",
+                    tr!("language setting saved to '{}'", path = path.display())
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let msg = tr!(
+                    "cannot save language setting: {}",
+                    error = i18n::localize(&e)
+                );
+                eprintln!("{}", tr!("error: {}", msg = msg));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        print!("{}", i18n::localize(USAGE));
         return ExitCode::SUCCESS;
     }
-    match args[1].as_str() {
-        "install" => cmd_install(&args[2..]),
-        "uninstall" | "remove" | "rm" => cmd_uninstall(&args[2..]),
+    match args[0].as_str() {
+        "install" => cmd_install(&args[1..]),
+        "uninstall" | "remove" | "rm" => cmd_uninstall(&args[1..]),
         "list" | "ls" => cmd_list(),
-        "update" => cmd_update(&args[2..]),
+        "update" => cmd_update(&args[1..]),
         other => {
-            eprintln!("啾呜… 不知道命令 '{other}' 啾 (・ω・)");
-            eprint!("{USAGE}");
+            eprintln!(
+                "{}",
+                tr!(
+                    "Chirp... I don't know command '{}' (・ω・)",
+                    command = other
+                )
+            );
+            eprint!("{}", i18n::localize(USAGE));
             ExitCode::FAILURE
         }
     }
@@ -46,7 +112,10 @@ fn main() -> ExitCode {
 
 fn cmd_install(args: &[String]) -> ExitCode {
     let Some(source) = args.first() else {
-        eprintln!("啾呜… install 需要一个来源（git URL 或本地路径）啾");
+        eprintln!(
+            "{}",
+            tr!("Chirp... install needs a source (git URL or local path)")
+        );
         return ExitCode::FAILURE;
     };
     let name_override = args.get(1).map(String::as_str);
@@ -59,7 +128,14 @@ fn cmd_install(args: &[String]) -> ExitCode {
         None => cwd.join("third_party"),
     };
     if let Err(e) = std::fs::create_dir_all(&install_dir) {
-        eprintln!("啾呜… 无法创建 '{}' 啾：{e}", install_dir.display());
+        eprintln!(
+            "{}",
+            tr!(
+                "Chirp... cannot create '{}': {}",
+                path = install_dir.display(),
+                error = e
+            )
+        );
         return ExitCode::FAILURE;
     }
 
@@ -68,13 +144,25 @@ fn cmd_install(args: &[String]) -> ExitCode {
         None => infer_lib_name(source),
     };
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        eprintln!("啾呜… 无法从 '{source}' 推断库名啾");
+        eprintln!(
+            "{}",
+            tr!(
+                "Chirp... cannot infer a library name from '{}'",
+                source = source
+            )
+        );
         return ExitCode::FAILURE;
     }
 
     let target = install_dir.join(&name);
     if target.exists() {
-        eprintln!("啾呜… '{}' 已经装过啦啾", target.display());
+        eprintln!(
+            "{}",
+            tr!(
+                "Chirp... '{}' is already installed",
+                path = target.display()
+            )
+        );
         return ExitCode::FAILURE;
     }
 
@@ -89,15 +177,27 @@ fn cmd_install(args: &[String]) -> ExitCode {
             .arg(&target);
         match cmd.status() {
             Ok(st) if st.success() => {
-                println!("✓ 啾～ 玄凤鹦鹉为主人的猫装好了 {name} (´｡• ᵕ •｡`)");
+                println!(
+                    "{}",
+                    tr!(
+                        "✓ Chirp~ Cockatiel installed {} for the cat's owner (´｡• ᵕ •｡`)",
+                        name = name
+                    )
+                );
                 ExitCode::SUCCESS
             }
             Ok(_) => {
-                eprintln!("啾呜… git clone 失败了啾：'{source}'");
+                eprintln!(
+                    "{}",
+                    tr!("Chirp... git clone failed: '{}'", source = source)
+                );
                 ExitCode::FAILURE
             }
             Err(e) => {
-                eprintln!("啾呜… 跑不了 git 啾：{e}（装了 git 吗？）");
+                eprintln!(
+                    "{}",
+                    tr!("Chirp... cannot run git: {} (is git installed?)", error = e)
+                );
                 ExitCode::FAILURE
             }
         }
@@ -105,7 +205,7 @@ fn cmd_install(args: &[String]) -> ExitCode {
         // 本地路径。
         let src = Path::new(source);
         if !src.exists() {
-            eprintln!("啾呜… 找不到 '{source}' 啾");
+            eprintln!("{}", tr!("Chirp... cannot find '{}'", source = source));
             return ExitCode::FAILURE;
         }
         if src.is_dir() && src.join(".git").is_dir() {
@@ -114,11 +214,20 @@ fn cmd_install(args: &[String]) -> ExitCode {
             cmd.arg("clone").arg(source).arg(&target);
             match cmd.status() {
                 Ok(st) if st.success() => {
-                    println!("✓ 啾～ 玄凤鹦鹉为主人的猫装好了 {name} (´｡• ᵕ •｡`)");
+                    println!(
+                        "{}",
+                        tr!(
+                            "✓ Chirp~ Cockatiel installed {} for the cat's owner (´｡• ᵕ •｡`)",
+                            name = name
+                        )
+                    );
                     return ExitCode::SUCCESS;
                 }
                 _ => {
-                    eprintln!("啾呜… git clone 失败了啾：'{source}'");
+                    eprintln!(
+                        "{}",
+                        tr!("Chirp... git clone failed: '{}'", source = source)
+                    );
                     return ExitCode::FAILURE;
                 }
             }
@@ -137,19 +246,26 @@ fn cmd_install(args: &[String]) -> ExitCode {
             } else {
                 std::fs::copy(src, &target_file)
                     .map(|_| target_file)
-                    .map_err(|e| format!("cannot copy '{}': {e}", src.display()))
+                    .map_err(|e| tr!("cannot copy '{}': {}", path = src.display(), error = e))
             }
         };
         match result {
             Ok(dst) => {
                 println!(
-                    "✓ 啾～ 玄凤鹦鹉为主人的猫装好了 {name} -> {} (´｡• ᵕ •｡`)",
-                    dst.display()
+                    "{}",
+                    tr!(
+                        "✓ Chirp~ Cockatiel installed {} -> {} (´｡• ᵕ •｡`)",
+                        name = name,
+                        destination = dst.display()
+                    )
                 );
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("啾呜… 安装失败啾：{e}");
+                eprintln!(
+                    "{}",
+                    tr!("Chirp... install failed: {}", error = i18n::localize(&e))
+                );
                 ExitCode::FAILURE
             }
         }
@@ -160,17 +276,17 @@ fn cmd_install(args: &[String]) -> ExitCode {
 
 fn cmd_uninstall(args: &[String]) -> ExitCode {
     let Some(name) = args.first() else {
-        eprintln!("啾呜… uninstall 需要一个库名啾");
+        eprintln!("{}", tr!("Chirp... uninstall needs a library name"));
         return ExitCode::FAILURE;
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(tp) = find_install_dir(&cwd) else {
-        eprintln!("啾呜… 没找到 third_party 目录啾");
+        eprintln!("{}", tr!("Chirp... cannot find a third_party directory"));
         return ExitCode::FAILURE;
     };
     let target = find_installed(&tp, name);
     let Some(target) = target else {
-        eprintln!("啾呜… '{name}' 还没装过啾");
+        eprintln!("{}", tr!("Chirp... '{}' is not installed", name = name));
         return ExitCode::FAILURE;
     };
     let result = if target.is_dir() {
@@ -180,11 +296,24 @@ fn cmd_uninstall(args: &[String]) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            println!("✓ 啾～ 玄凤鹦鹉为主人的猫移除了 {name} (´｡• ᵕ •｡`)");
+            println!(
+                "{}",
+                tr!(
+                    "✓ Chirp~ Cockatiel removed {} for the cat's owner (´｡• ᵕ •｡`)",
+                    name = name
+                )
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("啾呜… 移不掉 '{}' 啾：{e}", target.display());
+            eprintln!(
+                "{}",
+                tr!(
+                    "Chirp... cannot remove '{}': {}",
+                    path = target.display(),
+                    error = e
+                )
+            );
             ExitCode::FAILURE
         }
     }
@@ -195,7 +324,10 @@ fn cmd_uninstall(args: &[String]) -> ExitCode {
 fn cmd_list() -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(tp) = find_install_dir(&cwd) else {
-        println!("啾～ 主人猫猫还没建 third_party 目录啾 (・ω・)");
+        println!(
+            "{}",
+            tr!("Chirp~ the cat's owner has not created third_party yet (・ω・)")
+        );
         return ExitCode::SUCCESS;
     };
     let mut libs: Vec<(String, bool)> = Vec::new(); // (name, is_git)
@@ -220,9 +352,21 @@ fn cmd_list() -> ExitCode {
     }
     libs.sort_by(|a, b| a.0.cmp(&b.0));
     if libs.is_empty() {
-        println!("啾～ 主人猫猫的库存空空的啾 ({})", tp.display());
+        println!(
+            "{}",
+            tr!(
+                "Chirp~ the cat's owner's inventory is empty ({})",
+                path = tp.display()
+            )
+        );
     } else {
-        println!("啾～ 主人猫猫的库存（{}）：", tp.display());
+        println!(
+            "{}",
+            tr!(
+                "Chirp~ the cat's owner's inventory ({}):",
+                path = tp.display()
+            )
+        );
         for (name, is_git) in &libs {
             println!("  {name}{}", if *is_git { "  (git)" } else { "" });
         }
@@ -235,7 +379,7 @@ fn cmd_list() -> ExitCode {
 fn cmd_update(args: &[String]) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(tp) = find_install_dir(&cwd) else {
-        eprintln!("啾呜… 没找到 third_party 目录啾");
+        eprintln!("{}", tr!("Chirp... cannot find a third_party directory"));
         return ExitCode::FAILURE;
     };
     match args.first() {
@@ -265,11 +409,17 @@ fn cmd_update(args: &[String]) -> ExitCode {
 
 fn update_one(tp: &Path, name: &str) -> ExitCode {
     let Some(target) = find_installed(tp, name) else {
-        eprintln!("啾呜… '{name}' 还没装过啾");
+        eprintln!("{}", tr!("Chirp... '{}' is not installed", name = name));
         return ExitCode::FAILURE;
     };
     if !target.is_dir() || !target.join(".git").is_dir() {
-        println!("啾～ '{name}' 不是 git 装的，拉不了啾（跳过）");
+        println!(
+            "{}",
+            tr!(
+                "Chirp~ '{}' was not installed from git; skipping pull",
+                name = name
+            )
+        );
         return ExitCode::SUCCESS;
     }
     let pull = || {
@@ -289,10 +439,16 @@ fn update_one(tp: &Path, name: &str) -> ExitCode {
             .map(|s| s.success())
             .unwrap_or(false);
     if ok {
-        println!("✓ 啾～ 玄凤鹦鹉为主人的猫更新了 {name} (´｡• ᵕ •｡`)");
+        println!(
+            "{}",
+            tr!(
+                "✓ Chirp~ Cockatiel updated {} for the cat's owner (´｡• ᵕ •｡`)",
+                name = name
+            )
+        );
         ExitCode::SUCCESS
     } else {
-        eprintln!("啾呜… 给 '{name}' git pull 失败啾");
+        eprintln!("{}", tr!("Chirp... git pull failed for '{}'", name = name));
         ExitCode::FAILURE
     }
 }
@@ -349,9 +505,10 @@ fn infer_lib_name(source: &str) -> String {
 
 /// 递归拷贝目录树。
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("cannot create '{}': {e}", dst.display()))?;
-    for entry in
-        std::fs::read_dir(src).map_err(|e| format!("cannot read '{}': {e}", src.display()))?
+    std::fs::create_dir_all(dst)
+        .map_err(|e| tr!("cannot create '{}': {}", path = dst.display(), error = e))?;
+    for entry in std::fs::read_dir(src)
+        .map_err(|e| tr!("cannot read '{}': {}", path = src.display(), error = e))?
     {
         let entry = entry.map_err(|e| e.to_string())?;
         let s = entry.path();
@@ -360,7 +517,8 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<PathBuf, String> {
         if ty.is_dir() {
             copy_dir_recursive(&s, &d)?;
         } else {
-            std::fs::copy(&s, &d).map_err(|e| format!("cannot copy '{}': {e}", s.display()))?;
+            std::fs::copy(&s, &d)
+                .map_err(|e| tr!("cannot copy '{}': {}", path = s.display(), error = e))?;
         }
     }
     Ok(dst.to_path_buf())

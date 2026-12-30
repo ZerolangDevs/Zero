@@ -316,6 +316,20 @@ cargo run -- examples\hello.zero -o3   # full optimization (LTO)
   wasm32-unknown-unknown` may be needed). The glue bridges `print` to the
   host console and `net.*` HTTP to `fetch`/XHR, so `network` programs work
   in wasm too. Run with `node out.js` or load `out.wasm` in a browser.
+- **Language / i18n**: output follows the operating-system locale by default
+  (`en` and `zh-CN` are built in). Use `--lang <locale>` for a one-run override,
+  `ZERO_LANG=<locale>` as an environment override, or
+  `zero --set-lang <locale|system>` to persist the choice in the user settings
+  file (`%APPDATA%\Zero\settings.toml` on Windows,
+  `$XDG_CONFIG_HOME/zero/settings.toml` or `~/.config/zero/settings.toml` on
+  Linux, `~/Library/Application Support/Zero/settings.toml` on macOS).
+  Compiler diagnostics, generated-program runtime errors, and `parrot` share
+  the same setting. Precedence: `--lang` > `ZERO_LANG` > settings > system > `en`.
+- **Stability limits**: source files are capped at 4 MiB, token streams at
+  100,000 tokens, expression nesting at 24 / 128 nodes, statement nesting at 32,
+  `else_if` chains at 64, and imports at depth 32 / 128 files / 16 MiB total.
+  Pathological input is rejected with a normal diagnostic instead of panicking
+  or exhausting the stack.
 - `zero <input.zero> -errors` — static error scan only (no build): parses
   and checks the whole program, collects every syntax and semantic error,
   and prints them as a TOML-style list (`errors = ["e1", "e2"]`, then a

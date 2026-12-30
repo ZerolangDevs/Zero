@@ -79,11 +79,24 @@ fn std_dir() -> String {
     "std".to_string()
 }
 
+fn read_limited(path: &std::path::Path, what: &str) -> Result<String, String> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > zeroc_diag::MAX_SOURCE_BYTES as u64 {
+            return Err(format!(
+                "source file is too large ({} bytes, maximum {})",
+                meta.len(),
+                zeroc_diag::MAX_SOURCE_BYTES
+            ));
+        }
+    }
+    std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {what} '{}': {e}", path.display()))
+}
+
 /// Read a raw standard library asset (e.g. `wasm_runtime.js`) by file name.
 pub fn std_asset(file: &str) -> Result<String, String> {
     let path = std::path::Path::new(&std_dir()).join(file);
-    std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read std asset '{}': {e}", path.display()))
+    read_limited(&path, "std asset")
 }
 
 /// Read a standard library header source from disk.
@@ -94,8 +107,7 @@ pub(crate) fn std_source(name: &str) -> Result<String, String> {
         .map(|(_, f)| *f)
         .ok_or_else(|| format!("unknown std header: {name}"))?;
     let path = std::path::Path::new(&std_dir()).join(file);
-    std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read std header '{}': {e}", path.display()))
+    read_limited(&path, "std header")
 }
 
 /// Builtin header aliases mapped to Rust `use` statements.
